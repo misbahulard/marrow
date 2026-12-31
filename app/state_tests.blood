@@ -131,3 +131,41 @@ test "the highlighted file hit stays in the list and opens" {
     send(mut s, .OpenPick)
     assert opened(s) == "/w/a3.md"
 }
+
+test "the outline follows the page and goes to the heading that is chosen" {
+    let s = reader()
+    s.page.tops = [0.0, 1000.0, 3000.0, 3100.0]
+    s.page.rows = [marrow.page.Row { h: 1000.0 }, marrow.page.Row { h: 2000.0 }, marrow.page.Row { h: 100.0 }]
+    s.page.heads = [marrow.page.Head { level: 1, text: "A", row: 0 }, marrow.page.Head { level: 2, text: "B", row: 1 }, marrow.page.Head { level: 2, text: "C", row: 2 }]
+    send(mut s, .Show(.Outline))
+    assert s.side_rows() == 3
+    assert s.head_now() == .Some(0)
+    send(mut s, .Wheel(1200.0))
+    assert s.head_now() == .Some(1)
+    send(mut s, .Bottom)
+    assert s.head_now() == .Some(2)
+    send(mut s, .Head(1))
+    assert s.scroll == 1000.0
+    assert s.head_now() == .Some(1)
+    send(mut s, .Head(9))
+    assert s.scroll == 1000.0
+}
+
+test "each tab keeps its place and showing one opens the sidebar" {
+    let s = reader()
+    for i in 0..100 { s.nodes.push(marrow.tree.Node { path: "/w/$i", name: "$i", dir: false, depth: 0 }) }
+    send(mut s, .SideWheel(500.0))
+    s.sidebar = false
+    send(mut s, .Show(.Outline))
+    assert s.sidebar && s.side_scroll == 0.0
+    send(mut s, .Show(.Files))
+    assert s.side_scroll == 500.0
+}
+
+test "the start screen is a place to come back from" {
+    let s = reader()
+    send(mut s, .Home)
+    assert opened(s) == ""
+    assert s.jobs[s.jobs.len() - 1] is .Open { .. }
+    assert s.past.len() == 1
+}

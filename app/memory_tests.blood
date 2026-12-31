@@ -1,0 +1,83 @@
+namespace marrow.app
+
+const FILE: str = "/home/Library/Application Support/Marrow/state.json"
+
+priv fn docs() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/w/sub")?
+    std.sys.Fs.make_dir_all("/other")?
+    std.sys.write_text("/w/README.md", "# hi")?
+    std.sys.write_text("/w/sub/a.md", "# a")?
+}
+
+test "the folder, file, place, window and recent folders come back" {
+    provide { std.sys.MemFs } {
+        docs()?
+        assert memory_file("/home") == FILE
+        let s = State { w: 900.0, h: 600.0, dark: true, memory: FILE }
+        open_path(mut s, "/other")
+        open_path(mut s, "/w")
+        s.path = "/w/sub/a.md"
+        s.shown = .Page
+        s.page.tops = [0.0, 1000.0, 3000.0]
+        s.page.rows = [marrow.page.Row { h: 1000.0 }, marrow.page.Row { h: 2000.0 }]
+        s.scroll = 1500.0
+        s.zoom = 120
+        s.sidebar = false
+        remember(mut s)
+
+        let t = State { w: 1180.0, h: 780.0, dark: true }
+        recall(mut t, FILE, true)
+        assert t.root == "/w"
+        assert t.recent == ["/w", "/other"]
+        assert t.w == 900.0 && t.h == 600.0 && t.zoom == 120 && !t.sidebar
+        assert t.jobs.len() == 2
+        assert t.jobs[0] is .Open { .. }
+        t.page.tops = [0.0, 1000.0, 3000.0]
+        t.page.rows = [marrow.page.Row { h: 1000.0 }, marrow.page.Row { h: 2000.0 }]
+        if t.jobs[1] is .Settle(at) { t.to_spot(at) }
+        assert std.f32.abs(t.scroll - 1500.0) < 3.0
+
+        // Started with a file of its own: nothing is reopened, the rest still holds.
+        let u = State { w: 1180.0, h: 780.0, dark: true }
+        recall(mut u, FILE, false)
+        assert u.root.is_empty() && u.jobs.is_empty() && u.recent.len() == 2
+    }
+}
+
+test "a missing folder, a damaged file and a missing file open the start screen" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/Library/Application Support/Marrow")?
+        std.sys.write_text(FILE, "{\"root\":\"/gone\",\"path\":\"/gone/a.md\",\"recent\":[\"/gone\"],\"w\":5,\"h\":5,\"zoom\":9000}")?
+        let s = State { w: 1180.0, h: 780.0, dark: true }
+        recall(mut s, FILE, true)
+        assert s.root.is_empty() && s.jobs.is_empty()
+        assert s.recent == ["/gone"]
+        assert s.w == 620.0 && s.h == 400.0 && s.zoom == 240
+
+        std.sys.write_text(FILE, "{\"root\":")?
+        let t = State { w: 1180.0, h: 780.0, dark: true }
+        recall(mut t, FILE, true)
+        assert t.root.is_empty() && t.w == 1180.0
+        recall(mut t, "/none.json", true)
+        assert t.root.is_empty()
+    }
+}
+
+test "nothing is written without a memory file" {
+    provide { std.sys.MemFs } {
+        docs()?
+        let s = State { w: 900.0, h: 600.0, dark: true }
+        open_path(mut s, "/w")
+        remember(mut s)
+        assert !std.sys.Fs.exists(FILE)?
+    }
+}
+
+test "the recent list keeps each folder once, newest first" {
+    let s = State { w: 900.0, h: 600.0, dark: true }
+    for i in 0..12 { s.visit("/f$i") }
+    s.visit("/f7")
+    assert s.recent.len() == 8
+    assert s.recent[0] == "/f7" && s.recent[1] == "/f11"
+    assert s.recent.contains("/f4") && !s.recent.contains("/f3")
+}

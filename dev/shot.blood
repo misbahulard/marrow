@@ -1,5 +1,5 @@
 /// Renders the window to a PNG without opening it:
-/// `blood run marrow.shot.main -- FILE OUT.png [light] [scroll=N] [figure=N] [w=N] [files=TEXT] [find=TEXT]`
+/// `blood run marrow.shot.main -- FILE OUT.png [light] [scroll=N] [figure=N] [w=N] [files=TEXT] [find=TEXT] [grep=TEXT] [outline]`
 namespace marrow.shot
 
 priv fn number(s: str, or: f32) -> f32 { (std.num.parse_f64(s) ?? or.to_f64()).to_f32() }
@@ -13,12 +13,16 @@ pub fn main() -> u8 {
         let figure: f32 = -1.0
         let files = ""
         let find = ""
+        let grep = ""
+        let outline = false
         for a in args {
             if a == "light" { s.dark = false }
             if a.starts_with("scroll=") { scroll = number(a[7..a.len()].clone(), 0.0) }
             if a.starts_with("figure=") { figure = number(a[7..a.len()].clone(), 0.0) }
             if a.starts_with("w=") { s.w = number(a[2..a.len()].clone(), 1180.0) }
             if a.starts_with("files=") { files = a[6..a.len()].clone() }
+            if a == "outline" { outline = true }
+            if a.starts_with("grep=") { grep = a[5..a.len()].clone() }
             if a.starts_with("find=") { find = a[5..a.len()].clone() }
         }
         let size = ui.Size.new(s.w, s.h)
@@ -42,6 +46,11 @@ pub fn main() -> u8 {
                 s.scroll_by(scroll)
                 if figure >= 0.0 { s.figure = .Some(figure.to_u64()) }
                 let cmds: ui.Cmds<marrow.app.Msg> = ui.Cmds.new()
+                if outline { marrow.app.update(mut s, .Show(.Outline), mut cmds) }
+                if !grep.is_empty() {
+                    marrow.app.update(mut s, .Show(.Search), mut cmds)
+                    marrow.app.update(mut s, .Grep(grep.clone()), mut cmds)
+                }
                 if !files.is_empty() { marrow.app.update(mut s, .Query(files.clone()), mut cmds) }
                 if !find.is_empty() {
                     s.finding = true

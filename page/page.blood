@@ -81,6 +81,15 @@ pub struct Row {
     pub heading: bool = false
     /// Source block of a code fence's first row, for its copy button.
     pub copies: Option<u64> = .None
+    /// The block of the document this row shows.
+    pub block: u64 = 0
+}
+
+/// A heading, for the outline.
+pub struct Head {
+    pub level: u64
+    pub text: str
+    pub row: u64
 }
 
 pub struct Page {
@@ -89,10 +98,21 @@ pub struct Page {
     pub tops: Vec<f32> = [0.0]
     pub images: Vec<str> = []
     pub anchors: Map<str, u64> = Map.new()
+    pub heads: Vec<Head> = []
     pub width: f32 = 0.0
 }
 
 pub fn Page.height(p: Page) -> f32 { p.tops[p.tops.len() - 1] }
+
+/// The heading whose part of the page is at `y`. None above the first.
+pub fn Page.head_at(p: Page, y: f32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..p.heads.len() {
+        if p.tops[p.heads[i].row] > y { break }
+        found = .Some(i)
+    }
+    found
+}
 
 /// The row covering `y`, clamped to the page.
 pub fn Page.row_at(p: Page, y: f32) -> u64 {

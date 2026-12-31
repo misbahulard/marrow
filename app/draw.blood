@@ -52,6 +52,12 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: State) {
     v.key(ui.KeyIn.Char { ch: 'o' }, cmd, .Choose)
     v.key(ui.KeyIn.Char { ch: 'b' }, cmd, .Sidebar)
     v.key(ui.KeyIn.Char { ch: 'p' }, cmd, .Search)
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .SearchAll)
+    if !s.root.is_empty() {
+        v.key(ui.KeyIn.Char { ch: '1' }, cmd, .Show(.Files))
+        v.key(ui.KeyIn.Char { ch: '2' }, cmd, .Show(.Outline))
+        v.key(ui.KeyIn.Char { ch: '3' }, cmd, .Show(.Search))
+    }
     v.key(ui.KeyIn.Char { ch: 'f' }, cmd, if s.shown is .Page { .Find } else { .Search })
     if s.finding {
         v.key(ui.KeyIn.Char { ch: 'g' }, cmd, .FindStep(1))
@@ -126,42 +132,144 @@ priv fn window_of(count: u64, row: f32, scroll: f32, view: f32) -> ui.ListAt {
 priv fn draw_side(mut v: ui.View<Msg>, s: State, p: Palette) {
     v.col("side", ui.Box { w: ui.Sizing.Fixed { pt: SIDE_W }, h: .Fill }) { mut v =>
         v.spacer("bar", .Fill, ui.Sizing.Fixed { pt: HEADER_H - 4.0 })
-        v.row("title", ui.Box { h: ui.Sizing.Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets { left: 18.0, right: 10.0 } }) { mut v =>
+        v.row("title", ui.Box { h: ui.Sizing.Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets { left: if s.path.is_empty() { 18.0 } else { 12.0 }, right: 10.0 } }) { mut v =>
             let name = if s.root.is_empty() { "Files" } else { std.path.file_name(s.root) ?? s.root.clone() }
-            line(mut v, "name", name, 13.0, ui.FACE_SEMIBOLD, p.text, 0.0)
+            if s.path.is_empty() {
+                line(mut v, "name", name, 13.0, ui.FACE_SEMIBOLD, p.text, 0.0)
+            } else {
+                let look = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover), pad: ui.Insets.xy(6.0, 4.0) })
+                v.row("home", ui.Box { w: .Fill, align: .Center, style: look }) { mut v =>
+                    line(mut v, "name", name, 13.0, ui.FACE_SEMIBOLD, p.text, 0.0)
+                }
+                v.on_click(.Home)
+                v.describe_click_label("Start screen and recent folders")
+            }
             icon_button(mut v, "open", "folder.badge.plus", "Open a folder or file", 14.0, .Choose, p)
         }
         if s.root.is_empty() { return }
+        draw_tabs(mut v, s, p)
         let field = v.style(ui.Style {
             radius: 7.0, bg: .Some(p.hover), color: .Some(p.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR)
             pad: ui.Insets.xy(9.0, 4.0)
         })
-        v.row("find", ui.Box { h: ui.Sizing.Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let none = ui.Mods {}
+        let bar = ui.Box { h: ui.Sizing.Fixed { pt: FIELD_H }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
+        if s.tab == .Outline { v.spacer("top", .Fill, ui.Sizing.Fixed { pt: 4.0 }) }
+        if s.tab == .Search {
+            v.row("grep", bar) { mut v =>
+                v.field("text", "Search in all files  ⇧⌘F", s.grep, ui.FieldSpec { h: ui.Sizing.Fixed { pt: 28.0 }, style: field }) { move q => .Grep(move q) }
+                v.on_key(ui.KeyIn.Down, none, .Pick(1))
+                v.on_key(ui.KeyIn.Up, none, .Pick(-1))
+                v.on_key(ui.KeyIn.Enter, none, .OpenPick)
+                v.on_key(ui.KeyIn.Escape, none, .ClearGrep)
+            }
+            v.row("tally", ui.Box { h: ui.Sizing.Fixed { pt: TALLY_H }, pad: ui.Insets.xy(18.0, 2.0) }) { mut v =>
+                words(mut v, "t", tally(s), 12.0, ui.FACE_REGULAR, p.muted)
+            }
+        }
+        if s.tab == .Files { v.row("find", bar) { mut v =>
             v.field("search", "Search files  ⌘P", s.query, ui.FieldSpec { h: ui.Sizing.Fixed { pt: 28.0 }, style: field }) { move q => .Query(move q) }
-            let none = ui.Mods {}
             v.on_key(ui.KeyIn.Down, none, .Pick(1))
             v.on_key(ui.KeyIn.Up, none, .Pick(-1))
             v.on_key(ui.KeyIn.Enter, none, .OpenPick)
             v.on_key(ui.KeyIn.Escape, none, .ClearQuery)
-        }
+        } }
         let clip = v.style(ui.Style { clip_children: true })
         let count = s.side_rows()
         v.stack("files", ui.Box { h: .Fill, style: clip }) { mut v =>
-            v.list("rows", ui.Box { h: .Fill }, window_of(count, TREE_ROW_H, s.side_scroll, s.h - TREE_TOP)) { mut v =>
-                let at = window_of(count, TREE_ROW_H, s.side_scroll, s.h - TREE_TOP)
+            let at = window_of(count, TREE_ROW_H, s.side_scroll, s.h - s.side_top())
+            let now = s.head_now()
+            v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
                 for i in at.first..at.end {
-                    if s.query.is_empty() { draw_node(mut v, s, i, p) } else { draw_hit(mut v, s, i, p) }
+                    match s.tab {
+                        .Files => if s.query.is_empty() { draw_node(mut v, s, i, p) } else { draw_hit(mut v, s, i, p) }
+                        .Outline => draw_head(mut v, s, i, now == .Some(i), p)
+                        .Search => draw_line(mut v, s, i, p)
+                    }
                 }
             }
-            if count == 0 {
+            if count == 0 && s.tab != .Search {
                 v.row("none", ui.Box { pad: ui.Insets.xy(18.0, 8.0) }) { mut v =>
-                    words(mut v, "t", if s.query.is_empty() { "This folder is empty." } else { "No files match." }, 13.0, ui.FACE_REGULAR, p.muted)
+                    words(mut v, "t", if s.tab == .Outline { "No headings here." } else if s.query.is_empty() { "This folder is empty." } else { "No files match." }, 13.0, ui.FACE_REGULAR, p.muted)
                 }
             }
         }
         v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
             match e.kind { .Wheel { dy, .. } => .Send(.SideWheel(dy)), _ => .Pass }
         }
+    }
+}
+
+priv fn draw_tabs(mut v: ui.View<Msg>, s: State, p: Palette) {
+    v.row("tabs", ui.Box { h: ui.Sizing.Fixed { pt: 38.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let tray = v.style(ui.Style { radius: 8.0, bg: .Some(p.hover), pad: ui.Insets.all(2.0) })
+        v.row("tray", ui.Box { h: ui.Sizing.Fixed { pt: 28.0 }, gap: 2.0, style: tray }) { mut v =>
+            let tabs: [Tab; 3] = [.Files, .Outline, .Search]
+            let names: [str; 3] = ["Files", "Outline", "Search"]
+            for i in 0..3 {
+                let on = s.tab == tabs[i]
+                let look = v.style(ui.Style { radius: 6.0, bg: if on { .Some(p.tab) } else { .None }, hover_bg: .Some(if on { p.tab } else { p.hover }) })
+                v.row_ix(i, ui.Box { h: .Fill, align: .Center, justify: .Center, style: look }) { mut v =>
+                    words(mut v, "t", names[i], 12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { p.text } else { p.muted })
+                }
+                v.on_click(.Show(tabs[i]))
+                v.describe_click_label(names[i])
+            }
+        }
+    }
+}
+
+/// How the search in every file is going.
+priv fn tally(s: State) -> str {
+    if s.grep.trim().len() < marrow.search.SHORTEST { return "Type two letters or more." }
+    let n = s.tally()
+    if n == 0 { return if s.scan.is_some() { "Searching…" } else { "No matches." } }
+    let files = s.results.len()
+    let more = if n >= LINES { "+" } else if s.scan.is_some() { "…" } else { "" }
+    "$n$more ${if n == 1 { "match" } else { "matches" }} in $files ${if files == 1 { "file" } else { "files" }}"
+}
+
+priv fn draw_head(mut v: ui.View<Msg>, s: State, ix: u64, on: bool, p: Palette) {
+    let h: view marrow.page.Head = s.page.heads[ix]
+    v.row_ix(ix, ui.Box { h: ui.Sizing.Fixed { pt: TREE_ROW_H }, pad: ui.Insets.xy(8.0, 0.5) }) { mut v =>
+        let look = v.style(ui.Style { radius: 6.0, clip_children: true, bg: if on { .Some(p.select) } else { .None }, hover_bg: .Some(if on { p.select } else { p.hover }) })
+        v.row("r", ui.Box { h: .Fill, align: .Center, style: look, pad: ui.Insets { left: 10.0 + (h.level - 1).to_f32() * 14.0, right: 6.0 } }) { mut v =>
+            line(mut v, "n", h.text, 13.0, if h.level == 1 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if h.level > 2 { p.muted } else { p.text }, 0.0)
+        }
+        v.on_click(.Head(ix))
+        v.describe_click_label(h.text)
+    }
+}
+
+priv fn draw_line(mut v: ui.View<Msg>, s: State, ix: u64, p: Palette) {
+    let l = s.lines[ix]
+    let f: view FileHits = s.results[l.file]
+    let look = v.style(ui.Style { radius: 6.0, clip_children: true, bg: if ix == s.pick { .Some(p.hover) } else { .None }, hover_bg: .Some(p.hover) })
+    v.row_ix(ix, ui.Box { h: ui.Sizing.Fixed { pt: TREE_ROW_H }, pad: ui.Insets.xy(8.0, 0.5) }) { mut v =>
+        if l.hit is .Some(at) {
+            let hit: view marrow.search.Hit = f.hits[at]
+            v.stack("r", ui.Box { h: .Fill, style: look }) { mut v =>
+                let plain = ui.Font.sized(12.5, ui.FACE_REGULAR)
+                let strong = ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                let parts: [str; 3] = [hit.line[0..hit.from].clone(), hit.line[hit.from..hit.to].clone(), hit.line[hit.to..hit.line.len()].clone()]
+                let x: f32 = 22.0
+                for i in 0..3 {
+                    let font = if i == 1 { strong } else { plain }
+                    let w = v.measure_text(parts[i], font)
+                    let _ = v.paint_text(parts[i], ui.PaintText { at: ui.Rect.new(x, 5.0, w + 2.0, 16.0), color: if i == 1 { p.accent } else { p.muted }, font })
+                    x += w
+                }
+            }
+            v.describe_label(hit.line)
+        } else {
+            v.row("r", ui.Box { h: .Fill, align: .Center, gap: 7.0, style: look, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                line(mut v, "n", std.path.file_name(f.path) ?? f.path.clone(), 13.0, ui.FACE_MEDIUM, p.text, SIDE_W - 90.0)
+                line(mut v, "d", std.path.parent(f.path) ?? "", 11.5, ui.FACE_REGULAR, p.muted, 0.0)
+                words(mut v, "c", "${f.hits.len()}", 11.5, ui.FACE_REGULAR, p.muted)
+            }
+        }
+        v.on_click(.Line(ix))
+        v.describe_click_label(f.path)
     }
 }
 
@@ -320,20 +428,40 @@ priv fn draw_start(mut v: ui.View<Msg>, s: State, p: Palette) {
             v.decorative()
         }
         v.spacer("gap", .Hug, ui.Sizing.Fixed { pt: 6.0 })
-        if s.root.is_empty() {
-            words(mut v, "name", "Marrow", 24.0, ui.FACE_BOLD, p.text)
-            words(mut v, "hint", "Open a folder to browse and read its Markdown.", 14.0, ui.FACE_REGULAR, p.muted)
-            v.spacer("gap2", .Hug, ui.Sizing.Fixed { pt: 6.0 })
-            let look = v.style(ui.Style {
-                radius: 8.0, pad: ui.Insets.xy(18.0, 9.0), bg: .Some(ui.Color.from_rgb(BLOOD, 1.0)), hover_bg: .Some(ui.Color.from_rgb(BLOOD_LIT, 1.0))
-            })
-            v.row("open", ui.Box { w: .Hug, style: look }) { mut v =>
-                words(mut v, "t", "Open Folder…", 14.0, ui.FACE_SEMIBOLD, ui.Color.from_rgb(0xFFFFFF, 1.0))
+        words(mut v, "name", "Marrow", 24.0, ui.FACE_BOLD, p.text)
+        words(mut v, "hint", if s.root.is_empty() { "Open a folder to browse and read its Markdown." } else { "Pick a file on the left, or open another folder." }, 14.0, ui.FACE_REGULAR, p.muted)
+        v.spacer("gap2", .Hug, ui.Sizing.Fixed { pt: 6.0 })
+        let look = v.style(ui.Style {
+            radius: 8.0, pad: ui.Insets.xy(18.0, 9.0), bg: .Some(ui.Color.from_rgb(BLOOD, 1.0)), hover_bg: .Some(ui.Color.from_rgb(BLOOD_LIT, 1.0))
+        })
+        v.row("open", ui.Box { w: .Hug, style: look }) { mut v =>
+            words(mut v, "t", "Open Folder…", 14.0, ui.FACE_SEMIBOLD, ui.Color.from_rgb(0xFFFFFF, 1.0))
+        }
+        v.on_click(.Choose)
+        v.describe_click_label("Open Folder")
+        draw_recent(mut v, s, p)
+    }
+}
+
+/// Folders opened lately, without the one that is open.
+priv fn draw_recent(mut v: ui.View<Msg>, s: State, p: Palette) {
+    let shown: Vec<u64> = []
+    // As many as the window has room for.
+    let room = std.f32.max((s.view_h() - 380.0) / 34.0, 0.0).to_u64()
+    for i in 0..s.recent.len() { if s.recent[i] != s.root && shown.len() < std.num.min(room, 5) { shown.push(i) } }
+    if shown.is_empty() { return }
+    v.spacer("gap3", .Hug, ui.Sizing.Fixed { pt: 10.0 })
+    v.col("recent", ui.Box { w: ui.Sizing.Fixed { pt: std.f32.min(400.0, s.view_w() - 32.0) }, gap: 2.0 }) { mut v =>
+        v.row("title", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }) { mut v => words(mut v, "t", "Recent folders", 12.0, ui.FACE_SEMIBOLD, p.muted) }
+        for i in shown {
+            let path: view str = s.recent[i]
+            let look = v.style(ui.Style { radius: 6.0, clip_children: true, hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), pad: ui.Insets.xy(10.0, 0.0) })
+            v.row_ix(i, ui.Box { h: ui.Sizing.Fixed { pt: 28.0 }, align: .Center, gap: 8.0, style: look }) { mut v =>
+                line(mut v, "n", std.path.file_name(path) ?? path.to_owned(), 13.0, ui.FACE_MEDIUM, p.text, 180.0)
+                line(mut v, "d", std.path.parent(path) ?? "", 12.0, ui.FACE_REGULAR, p.muted, 0.0)
             }
-            v.on_click(.Choose)
-            v.describe_click_label("Open Folder")
-        } else {
-            words(mut v, "hint", "Pick a file on the left.", 14.0, ui.FACE_REGULAR, p.muted)
+            v.on_click(.Recent(i))
+            v.describe_click_label(path)
         }
     }
 }

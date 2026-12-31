@@ -172,3 +172,16 @@ test "find keeps repeated and non-ASCII matches in place" {
         assert covered(p, got[1]) == "é"
     }
 }
+
+test "headings make the outline and rows know their block" {
+    provide { ui.WindowHost } {
+        let p = lay("# One `x`\n\ntext\n\n## Two\n\n| a |\n|--|\n| b |\n", 400.0)
+        assert p.heads.len() == 2
+        assert p.heads[0].text == "One x"
+        assert p.heads[1].level == 2 && p.heads[1].row == 2
+        assert p.rows[3].block == 3 && p.rows[4].block == 3
+        assert p.head_at(p.tops[1]) == .Some(0)
+        assert p.head_at(p.tops[3]) == .Some(1)
+        assert p.head_at(-5.0) is .None
+    }
+}
