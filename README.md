@@ -8,7 +8,9 @@
 
 A fast, private Markdown reader for the Mac, with no browser inside.
 
-[Get started](#get-started) · [Features](#features) · [Why Blood](#why-it-is-written-in-blood) · [Contribute](#contribute)
+[![Test](https://github.com/misbahulard/marrow/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/misbahulard/marrow/actions/workflows/test.yml)
+
+[Download](https://github.com/misbahulard/marrow/releases/latest) · [Features](#features) · [Why Blood](#why-it-is-written-in-blood) · [Contribute](#contribute)
 
 <img src="dev/screenshots/reader.png" alt="Marrow showing a folder on the left and a formatted Markdown page on the right" width="820">
 
@@ -66,7 +68,17 @@ Your notes, docs and READMEs are Markdown files, but reading them often means op
 
 ## Get started
 
-You need a Mac with Apple Silicon and macOS 15 or newer, the Xcode Command Line Tools (`xcode-select --install`), and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.28.
+Marrow runs on Macs with Apple Silicon and macOS 15 or newer.
+
+1. Download **Marrow.zip** from the [latest release](https://github.com/misbahulard/marrow/releases/latest) and open it.
+2. Move **Marrow** to your Applications folder and open it.
+3. macOS blocks it the first time, because the app is not notarized by Apple. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+Then open any folder with Markdown in it.
+
+### Build it yourself
+
+You need the Xcode Command Line Tools (`xcode-select --install`) and [Blood](https://github.com/anomalyco/blood#get-started) 0.0.28.
 
 ```sh
 git clone https://github.com/misbahulard/marrow.git
@@ -82,8 +94,6 @@ That builds Marrow, copies it to `/Applications` and opens it. Choose the `sampl
 | `./build.sh open` | Builds and opens it |
 | `./build.sh install` | Builds, copies it to `/Applications` and opens it |
 | `./build.sh zip` | Builds and packs `build/Marrow.zip` for another Mac |
-
-The app is not notarized by Apple, so another Mac blocks it the first time. Allow it in System Settings, Privacy & Security, Open Anyway.
 
 ## Keys
 
@@ -114,4 +124,4 @@ Ideas, bug reports and code are all welcome, and you do not need to know Blood y
 
 ## License
 
-[MIT](LICENSE). Use it, change it and share it, at work or at home.
+[MIT](LICENSE). Use it, change it and share it, at work or at home. The app includes code from Blood and others; their notices are in [`dev/licenses`](dev/licenses).

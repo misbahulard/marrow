@@ -12,6 +12,7 @@ case "$then" in
     *) echo "usage: $0 [open|install|zip]" >&2; exit 2 ;;
 esac
 app=build/Marrow.app
+version=$(sed -n 's/^    version: "\(.*\)"$/\1/p' package.blood)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -22,9 +23,10 @@ for size in 16 32 128 256 512; do
     sips -s format png -Z "$size" dev/icon.svg --out "$work/Marrow.iconset/icon_${size}x${size}.png" >/dev/null
     sips -s format png -Z "$((size * 2))" dev/icon.svg --out "$work/Marrow.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
+cp LICENSE dev/licenses/* "$app/Contents/Resources/"
 iconutil -c icns "$work/Marrow.iconset" -o "$app/Contents/Resources/Marrow.icns"
 
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -34,8 +36,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Marrow</string>
     <key>CFBundleIconFile</key><string>Marrow</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
