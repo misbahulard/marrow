@@ -5,14 +5,25 @@ namespace marrow.app
 pub const HEADER_H: f32 = 52.0
 pub const SIDE_W: f32 = 264.0
 pub const TREE_ROW_H: f32 = 27.0
-/// Title, search field and margins above the tree.
-pub const TREE_TOP: f32 = 132.0
+/// Above the list in the sidebar: the folder's name and the tabs.
+priv const SIDE_HEAD: f32 = 118.0
+pub const FIELD_H: f32 = 42.0
+pub const TALLY_H: f32 = 24.0
 pub const PAGE_TOP: f32 = 34.0
 pub const PAGE_BOTTOM: f32 = 90.0
 priv const COLUMN: f32 = 820.0
 priv const MARGIN: f32 = 44.0
+const ZOOM_MIN: i64 = 60
+const ZOOM_MAX: i64 = 240
+/// Matches listed when searching every file, in all and per file.
+const LINES: u64 = 1000
+const LINES_PER_FILE: u64 = 50
 const HITS: u64 = 300
 const MATCHES: u64 = 5000
+
+/// What the sidebar shows.
+@derive(Copy, Eq)
+pub enum Tab { Files, Outline, Search }
 
 pub enum Msg {
     Resized(ui.WindowInfo)
@@ -26,6 +37,19 @@ pub enum Msg {
     /// Open the highlighted hit.
     OpenPick
     ClearQuery
+    Show(Tab)
+    /// Go to the search in every file.
+    SearchAll
+    Grep(str)
+    ClearGrep
+    /// Open what this row of the search in every file shows.
+    Line(u64)
+    /// Go to this heading of the outline.
+    Head(u64)
+    /// Back to the start screen, keeping the folder open.
+    Home
+    /// Open this folder of the recent list.
+    Recent(u64)
     /// Open the bar that finds text in the page.
     Find
     FindText(str)
@@ -62,8 +86,47 @@ pub struct Place {
     pub scroll: f32
 }
 
+/// A place in the page that survives a new layout: a row, and the part of it scrolled past.
+@derive(Copy)
+pub struct Spot {
+    pub row: u64
+    pub into: f32
+}
+
+/// The match to show once a file is open.
+pub struct Jump {
+    pub text: str
+    pub block: u64
+    pub nth: u64
+}
+
+pub struct FileHits {
+    /// Relative to the folder.
+    pub path: str
+    pub hits: Vec<marrow.search.Hit>
+}
+
+/// A row of the search in every file: a file, or one of its matches.
+@derive(Copy)
+pub struct Line {
+    pub file: u64
+    pub hit: Option<u64> = .None
+}
+
+/// Files still to search.
+pub struct Scan {
+    pub files: Vec<str>
+    pub at: u64 = 0
+}
+
 pub enum Job {
     Choose
+    Folder(str)
+    Settle(Spot)
+    /// Look for new files before a search.
+    Index
+    /// Go to `State.jump` in the file that is open.
+    Land
     Open { path: str, anchor: str, scroll: f32 }
     Expand(u64)
     Relayout
@@ -99,6 +162,23 @@ pub struct State {
     /// The highlighted hit.
     pub pick: u64 = 0
     pub side_scroll: f32 = 0.0
+    pub tab: Tab = .Files
+    /// Where the lists of the other tabs were.
+    pub side_scrolls: [f32; 3] = [0.0; 3]
+    /// What to look for in every file.
+    pub grep: str = ""
+    pub results: Vec<FileHits> = []
+    pub lines: Vec<Line> = []
+    pub scan: Option<Scan> = .None
+    pub jump: Option<Jump> = .None
+    /// The heading just chosen, and the scroll it led to. It stays current until the page moves,
+    /// even when the page is too short to bring it to the top.
+    pub head: Option<(u64, f32)> = .None
+    /// Folders opened lately, newest first.
+    pub recent: Vec<str> = []
+    /// The file that remembers all this; empty to remember nothing.
+    pub memory: str = ""
+    pub remembered: str = ""
 
     pub path: str = ""
     /// Modification time of the open file, to notice edits.
@@ -141,13 +221,147 @@ pub fn State.scroll_by(mut s: State, dy: f32) {
     s.scroll = std.f32.max(std.f32.min(s.scroll + dy, s.scroll_max()), 0.0)
 }
 
-/// Rows the sidebar lists: search hits while searching, else the tree.
+/// Rows the sidebar lists.
 pub fn State.side_rows(s: State) -> u64 {
-    if s.query.is_empty() { s.nodes.len() } else { s.hits.len() }
+    match s.tab {
+        .Files => if s.query.is_empty() { s.nodes.len() } else { s.hits.len() }
+        .Outline => s.page.heads.len()
+        .Search => s.lines.len()
+    }
+}
+
+/// Top of the sidebar's list.
+pub fn State.side_top(s: State) -> f32 {
+    SIDE_HEAD + (match s.tab { .Files => FIELD_H, .Outline => 4.0, .Search => FIELD_H + TALLY_H })
+}
+
+/// Scrolls the sidebar until row `at` shows.
+fn State.side_to(mut s: State, at: u64) {
+    let top = at.to_f32() * TREE_ROW_H
+    let view = s.h - s.side_top()
+    if top < s.side_scroll || top + TREE_ROW_H > s.side_scroll + view {
+        s.side_scroll = 0.0
+        s.side_by(top - view * 0.4)
+    }
+}
+
+priv fn slot(t: Tab) -> u64 { match t { .Files => 0, .Outline => 1, .Search => 2 } }
+
+/// Changes the tab, bringing the open file or the current heading into view.
+fn State.show_tab(mut s: State, tab: Tab) {
+    if !s.sidebar {
+        s.sidebar = true
+        s.jobs.push(.Relayout)
+    }
+    if s.tab == tab { return }
+    s.side_scrolls[slot(s.tab)] = s.side_scroll
+    s.tab = tab
+    s.side_scroll = s.side_scrolls[slot(tab)]
+    s.pick = 0
+    s.side_by(0.0)
+    match tab {
+        .Files => {
+            if !s.query.is_empty() { return }
+            for i in 0..s.nodes.len() {
+                if s.nodes[i].path == s.path {
+                    s.side_to(i)
+                    break
+                }
+            }
+        }
+        .Outline => if s.head_now() is .Some(at) { s.side_to(at) }
+        .Search => s.jobs.push(.Index)
+    }
+}
+
+/// The heading of the part being read.
+pub fn State.head_now(s: State) -> Option<u64> {
+    if s.head is .Some(got) { if got.1 == s.scroll && got.0 < s.page.heads.len() { return .Some(got.0) } }
+    // At the very end the last heading is current, though it may never reach the top.
+    let most = s.scroll_max()
+    if most > 0.0 && s.scroll >= most - 1.0 && !s.page.heads.is_empty() { return .Some(s.page.heads.len() - 1) }
+    s.page.head_at(s.scroll + 40.0)
+}
+
+pub fn State.spot(s: State) -> Spot {
+    if s.page.rows.is_empty() { return Spot { row: 0, into: 0.0 } }
+    let row = s.page.row_at(s.scroll)
+    Spot { row, into: (s.scroll - s.page.tops[row]) / std.f32.max(s.page.rows[row].h, 1.0) }
+}
+
+pub fn State.to_spot(mut s: State, at: Spot) {
+    if at.row < s.page.rows.len() { s.scroll = s.page.tops[at.row] + at.into * s.page.rows[at.row].h }
+    s.scroll_by(0.0)
+}
+
+/// Starts looking for `grep` in every file, Markdown first.
+pub fn State.start_scan(mut s: State) {
+    s.results = []
+    s.lines = []
+    s.scan = .None
+    if s.tab == .Search {
+        s.pick = 0
+        s.side_scroll = 0.0
+    }
+    if s.grep.trim().len() < marrow.search.SHORTEST { return }
+    let files: Vec<str> = []
+    let rest: Vec<str> = []
+    for f in s.index {
+        match marrow.tree.file_type(f) {
+            .Markdown => files.push(f.clone())
+            .Source => rest.push(f.clone())
+            .Picture => {}
+        }
+    }
+    files.append_move(move rest)
+    s.scan = .Some(Scan { files: move files })
+}
+
+/// Lists the matches of one more file.
+pub fn State.take_hits(mut s: State, path: str, move hits: Vec<marrow.search.Hit>) {
+    if hits.is_empty() { return }
+    let file = s.results.len()
+    s.lines.push(Line { file })
+    for i in 0..hits.len() { s.lines.push(Line { file, hit: .Some(i) }) }
+    s.results.push(FileHits { path: path.clone(), hits: move hits })
+}
+
+/// Matches found so far in every file.
+pub fn State.tally(s: State) -> u64 { s.lines.len() - s.results.len() }
+
+/// Shows the match `jump` names, now that its file is open, with the find bar on its text.
+pub fn State.land(mut s: State) {
+    let .Some(j) = std.mem.replace(mut s.jump, .None) else { return }
+    if !(s.shown is .Page) { return }
+    s.figure = .None
+    s.finding = true
+    s.find = j.text.clone()
+    s.seek(0.0)
+    let at: Option<u64> = .None
+    let nth: u64 = 0
+    for i in 0..s.found.len() {
+        if s.page.rows[s.found[i].row].block != j.block { continue }
+        at = .Some(i)
+        if nth == j.nth { break }
+        nth += 1
+    }
+    if at is .Some(i) {
+        s.found_at = i
+        show_found(mut s)
+        return
+    }
+    // In a diagram's source but not in the drawing: show the diagram.
+    for row in 0..s.page.rows.len() {
+        if s.page.rows[row].block == j.block {
+            s.scroll = 0.0
+            s.scroll_by(s.page.tops[row])
+            break
+        }
+    }
 }
 
 pub fn State.side_by(mut s: State, dy: f32) {
-    let most = std.f32.max(s.side_rows().to_f32() * TREE_ROW_H + 16.0 - (s.h - TREE_TOP), 0.0)
+    let most = std.f32.max(s.side_rows().to_f32() * TREE_ROW_H + 16.0 - (s.h - s.side_top()), 0.0)
     s.side_scroll = std.f32.max(std.f32.min(s.side_scroll + dy, most), 0.0)
 }
 
@@ -267,7 +481,25 @@ priv fn follow(mut s: State, link: u32) {
     go(mut s, file, anchor)
 }
 
+/// Opens row `ix` of the search in every file at its match.
+priv fn open_line(mut s: State, ix: u64) {
+    if ix >= s.lines.len() { return }
+    s.pick = ix
+    let line = s.lines[ix]
+    let hit: view marrow.search.Hit = s.results[line.file].hits[line.hit ?? 0]
+    s.jump = .Some(Jump { text: s.grep.trim(), block: hit.block, nth: hit.nth })
+    let path = std.path.join(s.root, s.results[line.file].path)
+    if path == s.path { s.jobs.push(.Land) } else { go(mut s, path, "") }
+}
+
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let was = s.scroll
+    change(mut s, move msg, mut cmds)
+    // The outline follows the page.
+    if s.tab == .Outline && s.scroll != was { if s.head_now() is .Some(at) { s.side_to(at) } }
+}
+
+priv fn change(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Resized(info) => {
             let relay = info.w != s.w
@@ -301,20 +533,50 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.pick = 0
         }
         .Pick(by) => {
-            if s.hits.is_empty() { return }
-            s.pick = std.num.clamp(s.pick.to_i64() + by, 0, s.hits.len().to_i64() - 1).to_u64()
+            let n = if s.tab == .Search { s.lines.len() } else { s.hits.len() }
+            if n == 0 { return }
+            s.pick = std.num.clamp(s.pick.to_i64() + by, 0, n.to_i64() - 1).to_u64()
             // Keep the highlight in view.
             let top = s.pick.to_f32() * TREE_ROW_H
-            let low = top + TREE_ROW_H - (s.h - TREE_TOP)
+            let low = top + TREE_ROW_H - (s.h - s.side_top())
             if top < s.side_scroll { s.side_scroll = top }
             if low > s.side_scroll { s.side_scroll = low }
         }
         .OpenPick => {
+            if s.tab == .Search {
+                let at = s.pick
+                open_line(mut s, at)
+                return
+            }
             if s.pick >= s.hits.len() { return }
             let path = std.path.join(s.root, s.hits[s.pick])
             if path != s.path { go(mut s, path, "") }
         }
         .ClearQuery => clear_query(mut s)
+        .Show(tab) => s.show_tab(tab)
+        .SearchAll => {
+            if s.root.is_empty() { return }
+            s.show_tab(.Search)
+            cmds.focus(ui.key("root").child("side").child("grep").child("text"))
+        }
+        .Grep(q) => {
+            s.grep = move q
+            s.start_scan()
+        }
+        .ClearGrep => {
+            s.grep = ""
+            s.start_scan()
+        }
+        .Line(ix) => open_line(mut s, ix)
+        .Head(ix) => {
+            if ix >= s.page.heads.len() { return }
+            s.figure = .None
+            s.scroll = 0.0
+            s.scroll_by(s.page.tops[s.page.heads[ix].row])
+            s.head = .Some((ix, s.scroll))
+        }
+        .Home => if !s.path.is_empty() { go(mut s, "", "") }
+        .Recent(ix) => if ix < s.recent.len() { s.jobs.push(.Folder(s.recent[ix].clone())) }
         .Find => {
             if !(s.shown is .Page) { return }
             s.figure = .None
@@ -368,14 +630,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Search => {
             if s.root.is_empty() { return }
-            if !s.sidebar {
-                s.sidebar = true
-                s.jobs.push(.Relayout)
-            }
+            s.show_tab(.Files)
             cmds.focus(ui.key("root").child("side").child("find").child("search"))
         }
         .Zoom(step) => {
-            let to = if step == 0 { 100 } else { std.num.clamp(s.zoom + step, 60, 240) }
+            let to = if step == 0 { 100 } else { std.num.clamp(s.zoom + step, ZOOM_MIN, ZOOM_MAX) }
             if to != s.zoom {
                 s.zoom = to
                 s.jobs.push(.Relayout)

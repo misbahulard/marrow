@@ -21,11 +21,12 @@ New to Blood? `blood guide` covers the syntax, and `blood guide std` the standar
 | `doc/` | Markdown to a flat list of blocks |
 | `diagram/` | Mermaid source to a drawable scene |
 | `page/` | Line breaking, layout, and finding text |
-| `tree/` | The file explorer's model and search |
+| `tree/` | The file explorer's model and file name search |
+| `search/` | Finding text inside files |
 | `app/` | State, drawing, and work on disk |
 | `dev/` | App icon, screenshots, license notices, and a tool that renders the window to a PNG |
 
-`app/state.blood` decides what each click and key does, and touches no files. Work that needs the disk or macOS is queued there and done in `app/work.blood`.
+`app/state.blood` decides what each click and key does, and touches no files. Work that needs the disk or macOS is queued there and done in `app/work.blood`. `app/memory.blood` keeps what Marrow remembers between launches, in `~/Library/Application Support/Marrow/state.json`.
 
 ## Check how it looks
 

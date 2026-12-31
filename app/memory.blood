@@ -1,0 +1,70 @@
+/// What Marrow remembers between launches, kept in one small file on this Mac.
+namespace marrow.app
+
+const RECENT: u64 = 8
+
+@derive(std.Json, Eq)
+priv struct Memory {
+    root: str = ""
+    path: str = ""
+    /// The row at the top of the page, and how many thousandths of it are scrolled past.
+    row: u64 = 0
+    past: u64 = 0
+    recent: Vec<str> = []
+    w: u64 = 0
+    h: u64 = 0
+    zoom: i64 = 100
+    sidebar: bool = true
+}
+
+/// Where the memory is kept, for a home folder.
+pub fn memory_file(home: str) -> str { std.path.join(home, "Library/Application Support/Marrow/state.json") }
+
+/// Puts a folder first in the recent list.
+fn State.visit(mut s: State, root: str) {
+    let list: Vec<str> = [root.clone()]
+    for r in s.recent { if r != root && list.len() < RECENT { list.push(r.clone()) } }
+    s.recent = move list
+}
+
+/// Loads the memory in `file`, and keeps it up to date from now on. With `resume`, also opens
+/// what was open.
+pub fn recall(mut s: State, file: str, resume: bool) needs { std.sys.Fs } {
+    s.memory = file.clone()
+    let .Ok(text) = (try std.sys.Fs.read_regular_bounded(file, 1_000_000)) else { return }
+    let m: Option<Memory> = try std.json.decode<Memory>(text.to_str() ?? "")
+    // A damaged file is as good as none.
+    let .Some(got) = m else { return }
+    s.recent = got.recent.clone()
+    s.recent.truncate(RECENT)
+    s.zoom = std.num.clamp(got.zoom, ZOOM_MIN, ZOOM_MAX)
+    s.sidebar = got.sidebar
+    if got.w > 0 && got.h > 0 {
+        s.w = std.num.clamp(got.w, 620, 10_000).to_f32()
+        s.h = std.num.clamp(got.h, 400, 10_000).to_f32()
+    }
+    if !resume || !is_dir(got.root) { return }
+    open_path(mut s, got.root)
+    if got.path.is_empty() || (try std.sys.Fs.stat(got.path)).is_err() { return }
+    s.jobs.clear()
+    s.jobs.push(.Open { path: got.path.clone(), anchor: "", scroll: 0.0 })
+    s.jobs.push(.Settle(Spot { row: got.row, into: got.past.to_f32() / 1000.0 }))
+}
+
+/// Writes the memory when it changed.
+pub fn remember(mut s: State) needs { std.sys.Fs } {
+    if s.memory.is_empty() { return }
+    let spot = s.spot()
+    let now = std.json.encode(Memory {
+        root: s.root.clone(), path: s.path.clone()
+        row: spot.row, past: (std.f32.max(spot.into, 0.0) * 1000.0 + 0.5).to_u64()
+        recent: s.recent.clone()
+        w: s.w.to_u64(), h: s.h.to_u64(), zoom: s.zoom, sidebar: s.sidebar
+    })
+    if now == s.remembered { return }
+    // Not being able to write is no reason to bother the reader, or to try every second.
+    let dir = std.path.parent(s.memory) ?? "/"
+    let _ = (try std.sys.Fs.make_dir_all(dir)).ok()
+    let _ = (try std.sys.write_text(s.memory, now)).ok()
+    s.remembered = move now
+}

@@ -16,6 +16,8 @@ pub struct Palette {
     pub hover: ui.Color
     pub press: ui.Color
     pub select: ui.Color
+    /// The chosen tab.
+    pub tab: ui.Color
     pub code: ui.Color
     pub chip: ui.Color
     pub head: ui.Color
@@ -34,7 +36,7 @@ pub fn Palette.of(dark: bool) -> Palette {
         Palette {
             dark
             bg: hex(0x1B1C1F), text: hex(0xE4E6EA), muted: hex(0x969BA5), line: hex(0x35373D)
-            accent: hex(0xF0555A), hover: veil(0xFFFFFF, 0.07), press: veil(0xFFFFFF, 0.13), select: veil(0xC21F30, 0.42)
+            accent: hex(0xF0555A), hover: veil(0xFFFFFF, 0.07), press: veil(0xFFFFFF, 0.13), select: veil(0xC21F30, 0.42), tab: veil(0xFFFFFF, 0.12)
             code: hex(0x24262B), chip: hex(0x2E3036), head: hex(0x24262B), alarm: hex(0xFF8A80)
             found: veil(0xFFC53D, 0.10), found_now: hex(0xFFC53D)
         }
@@ -42,7 +44,7 @@ pub fn Palette.of(dark: bool) -> Palette {
         Palette {
             dark
             bg: hex(0xFFFFFF), text: hex(0x1F2328), muted: hex(0x636A74), line: hex(0xDADEE4)
-            accent: hex(0x9E1120), hover: veil(0x000000, 0.055), press: veil(0x000000, 0.1), select: veil(0x9E1120, 0.16)
+            accent: hex(0x9E1120), hover: veil(0x000000, 0.055), press: veil(0x000000, 0.1), select: veil(0x9E1120, 0.16), tab: hex(0xFFFFFF)
             code: hex(0xF5F6F8), chip: hex(0xECEEF1), head: hex(0xF5F6F8), alarm: hex(0xB3261E)
             found: veil(0xFFC400, 0.38), found_now: hex(0xB86E00)
         }

@@ -11,10 +11,12 @@ priv fn dark_mode() -> bool needs { std.sys.Process } {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-        let size = ui.Size.new(1180.0, 780.0)
-        let s = marrow.app.State { w: size.w, h: size.h, dark: dark_mode() }
+        let s = marrow.app.State { w: 1180.0, h: 780.0, dark: dark_mode() }
         let args = std.os.args()
-        if !args.is_empty() && !args[0].starts_with("-") { marrow.app.open_path(mut s, args[0]) }
+        let given = !args.is_empty() && !args[0].starts_with("-")
+        if std.sys.Env.var("HOME") is .Some(home) { marrow.app.recall(mut s, marrow.app.memory_file(home), !given) }
+        if given { marrow.app.open_path(mut s, args[0]) }
+        let size = ui.Size.new(s.w, s.h)
 
         let r = ui.app.Runner.open<ui.app.Main, marrow.app.Msg>()
         defer r.close()
@@ -32,6 +34,7 @@ pub fn main() -> u8 {
         }, { _, s, mut v => marrow.app.draw(s, mut v) }, { mut s, move msg, mut cmds => marrow.app.update(mut s, move msg, mut cmds) }) {
             if marrow.app.run_jobs(mut r, mut s, mut ruler) { r.invalidate_all() }
         }
+        marrow.app.remember(mut s)
     }
     0
 }

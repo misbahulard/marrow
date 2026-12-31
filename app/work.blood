@@ -2,25 +2,40 @@
 namespace marrow.app
 
 const MAX_FILE: u64 = 32_000_000
+/// Files larger than this are not searched.
+const MAX_SEARCHED: u64 = 2_000_000
+/// Searching every file takes this long at a time, so the window keeps up.
+const SLICE_NS: u64 = 10_000_000
 const MAX_PICTURE: u64 = 200_000_000
 const MAX_PIXELS: u64 = 24_000_000
 
 
 /// Does everything queued. True when the window must be drawn again.
 pub fn run_jobs(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler: Option<marrow.page.Ruler>) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost, ui.desktop.Host } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
     let drawn = false
     while !s.jobs.is_empty() {
         let jobs = std.mem.replace(mut s.jobs, [])
         for job in move jobs {
             if job is .Watch {
                 if watch(mut r, mut s, mut ruler) { drawn = true }
+                remember(mut s)
                 continue
             }
             drawn = true
             match move job {
                 .Choose => choose(mut s)
+                .Folder(path) => {
+                    if is_dir(path) { open_path(mut s, path) } else { s.recent.retain { r => r != path } }
+                }
+                .Settle(at) => s.to_spot(at)
+                .Index => s.index = marrow.tree.index(s.root)
+                .Land => s.land()
                 .Open { path, anchor, scroll } => {
+                    if path.is_empty() {
+                        go_home(mut r, mut s)
+                        continue
+                    }
                     if show_folder(mut s, path) { continue }
                     open_file(mut r, mut s, path)
                     relayout(mut r, mut s, mut ruler)
@@ -29,6 +44,7 @@ pub fn run_jobs(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler:
                     if !anchor.is_empty() { let _ = s.to_anchor(anchor) }
                     let from = s.scroll - PAGE_TOP
                     if s.finding { s.seek(from) }
+                    s.land()
                 }
                 .Expand(ix) => {
                     if (try marrow.tree.toggle(mut s.nodes, ix)).is_err() { s.nodes[ix].open = false }
@@ -36,11 +52,9 @@ pub fn run_jobs(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler:
                 }
                 .Relayout => {
                     // Keep the row at the top of the window where it is.
-                    let row = s.page.row_at(s.scroll)
-                    let into = if s.page.rows.is_empty() { 0.0 } else { (s.scroll - s.page.tops[row]) / std.f32.max(s.page.rows[row].h, 1.0) }
+                    let at = s.spot()
                     relayout(mut r, mut s, mut ruler)
-                    if row < s.page.rows.len() { s.scroll = s.page.tops[row] + into * s.page.rows[row].h }
-                    s.scroll_by(0.0)
+                    s.to_spot(at)
                 }
                 .Copy(text) => { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) } }
                 .Url(url) => { let _ = (try ui.desktop.open_url(url)).ok() }
@@ -50,29 +64,61 @@ pub fn run_jobs(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler:
             }
         }
     }
+    if s.scan.is_some() {
+        let until = std.sys.Clock.now() + SLICE_NS
+        while s.scan.is_some() && std.sys.Clock.now() < until { scan_next(mut s) }
+        drawn = true
+    }
     drawn
+}
+
+/// Searches one more file.
+fn scan_next(mut s: State) needs { std.sys.Fs } {
+    // Taken out and put back, so the list of files is never copied.
+    let .Some(scan) = std.mem.replace(mut s.scan, .None) else { return }
+    if scan.at >= scan.files.len() || s.tally() >= LINES { return }
+    let rel = scan.files[scan.at].clone()
+    scan.at += 1
+    s.scan = .Some(move scan)
+    // Too large, gone, or not text: nothing to find.
+    let bytes = std.sys.Fs.read_regular_bounded(std.path.join(s.root, rel), MAX_SEARCHED) catch { std.sys.IoError { .. } => return }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return }
+    s.take_hits(rel, marrow.search.in_file(rel, text, s.grep.trim(), std.num.min(LINES_PER_FILE, LINES - s.tally())))
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) { .Ok(st) => st.kind is .Dir, .Err(_) => false }
+}
+
+priv fn go_home(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    drop_pictures(mut r, mut s)
+    s.path = ""
+    s.shown = .Nothing
+    s.doc = marrow.doc.Doc {}
+    s.page = marrow.page.Page {}
+    s.found = []
+    s.figure = .None
+    s.scroll = 0.0
 }
 
 /// A link to a folder opens it in the explorer and leaves the page alone.
 priv fn show_folder(mut s: State, path: str) -> bool needs { std.sys.Fs } {
-    let .Ok(st) = (try std.sys.Fs.stat(path)) else { return false }
-    if !(st.kind is .Dir) { return false }
+    if !is_dir(path) { return false }
     let _ = s.past.pop() catch { std.NotFound { .. } => Place { path: "", scroll: 0.0 } }
     s.query = ""
     s.hits = []
-    s.sidebar = true
+    s.show_tab(.Files)
     if marrow.tree.reveal(s.root, mut s.nodes, path) is .Some(at) {
         if !s.nodes[at].open { let _ = (try marrow.tree.toggle(mut s.nodes, at)).ok() }
         show_node(mut s, at)
     }
-    s.jobs.push(.Relayout)
     true
 }
 
 /// Opens a folder in the explorer, or a file and the folder around it.
 pub fn open_path(mut s: State, given: str) needs { std.sys.Fs } {
     let path = std.sys.Fs.resolve(given) catch { std.sys.IoError { .. } => given.clone() }
-    let dir = match (try std.sys.Fs.stat(path)) { .Ok(st) => st.kind is .Dir, .Err(_) => false }
+    let dir = is_dir(path)
     let root = if dir { path.clone() } else { std.path.parent(path) ?? "/" }
     s.root = root.clone()
     s.nodes = marrow.tree.list(root, 0) catch { std.sys.IoError { .. } => [] }
@@ -80,6 +126,10 @@ pub fn open_path(mut s: State, given: str) needs { std.sys.Fs } {
     s.query = ""
     s.hits = []
     s.side_scroll = 0.0
+    s.side_scrolls = [0.0; 3]
+    s.grep = ""
+    s.start_scan()
+    s.visit(root)
     s.past.clear()
     s.future.clear()
     if !dir {
@@ -88,6 +138,9 @@ pub fn open_path(mut s: State, given: str) needs { std.sys.Fs } {
     }
     s.path = ""
     s.shown = .Nothing
+    s.doc = marrow.doc.Doc {}
+    s.page = marrow.page.Page {}
+    s.found = []
     for n in s.nodes {
         if !n.dir && std.text.eq_ignore_ascii_case(n.name, "readme.md") {
             s.jobs.push(.Open { path: n.path.clone(), anchor: "", scroll: 0.0 })
@@ -155,13 +208,7 @@ priv fn open_file(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, path: st
 
 /// Scrolls the explorer until row `at` shows.
 priv fn show_node(mut s: State, at: u64) {
-    if !s.query.is_empty() { return }
-    let y = at.to_f32() * TREE_ROW_H
-    let view = s.h - TREE_TOP
-    if y < s.side_scroll || y + TREE_ROW_H > s.side_scroll + view {
-        s.side_scroll = 0.0
-        s.side_by(y - view * 0.4)
-    }
+    if s.query.is_empty() && s.tab == .Files { s.side_to(at) }
 }
 
 priv fn relayout(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler: Option<marrow.page.Ruler>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost } {

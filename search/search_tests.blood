@@ -1,0 +1,39 @@
+namespace marrow.search
+
+priv fn marked(h: Hit) -> str { h.line[h.from..h.to].clone() }
+
+test "Markdown matches as it reads, not as it is written" {
+    let src = "# Red **blood**\n\nsee [the docs](https://blood.example) for\nred blood\n\n```sh\nred blood --flag\n```\n"
+    let got = in_file("a.md", src, "red blood", 100)
+    assert got.len() == 3
+    assert got[0].block == 0 && marked(got[0]) == "Red blood"
+    assert got[1].block == 1 && marked(got[1]) == "red blood"
+    assert got[2].block == 2
+    // The link's target is not on the page.
+    assert in_file("a.md", src, "example", 100).is_empty()
+}
+
+test "matches in one block are counted, tables cell by cell" {
+    let got = in_file("a.md", "vein vein\n\n| vein | x |\n|--|--|\n| y | vein |\n", "vein", 100)
+    assert got.len() == 4
+    assert got[1].nth == 1
+    assert got[2].block == 1 && got[2].nth == 0
+    assert got[3].nth == 1
+    assert in_file("a.md", "vein vein vein", "vein", 2).len() == 2
+}
+
+test "source files match line by line, and long lines are cut around the match" {
+    let got = in_file("a.rs", "\tlet a = 1;\n\tlet needle = 2;\n", "NEEDLE", 100)
+    assert got.len() == 1
+    assert got[0].line == "let needle = 2;"
+    let long = "é".repeat(200)
+    let cut = in_file("a.txt", "${long}needle$long", "needle", 100)
+    assert marked(cut[0]) == "needle"
+    assert cut[0].line.starts_with("…")
+    assert cut[0].line.len() < 220
+}
+
+test "very short queries find nothing" {
+    assert in_file("a.md", "aaa", "a", 100).is_empty()
+    assert in_file("a.md", "aaa", "", 100).is_empty()
+}

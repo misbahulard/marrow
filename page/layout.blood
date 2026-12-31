@@ -350,9 +350,11 @@ pub fn layout(d: marrow.doc.Doc, r: Ruler, s: Setup, pics: Map<str, Picture>) ->
         let b: view marrow.doc.Block = d.blocks[i]
         let above: Option<view marrow.doc.Block> = if i > 0 { d.blocks.get_view(i - 1) } else { .None }
         let gap = gap_above(b, above) * z
+        let first = p.rows.len()
         match b.kind {
             .Heading { level, spans, slug } => {
-                p.anchors.insert(slug.clone(), p.rows.len())
+                p.anchors.insert(slug.clone(), first)
+                p.heads.push(Head { level, text: marrow.doc.plain(spans).trim(), row: first })
                 text_row(mut p, r, b, above, spans, heading_type(level, z), s, gap, pics, level <= 2)
             }
             .Para { spans } => text_row(mut p, r, b, above, spans, body, s, gap, pics, false)
@@ -370,6 +372,7 @@ pub fn layout(d: marrow.doc.Doc, r: Ruler, s: Setup, pics: Map<str, Picture>) ->
                 push_row(mut p, move row)
             }
         }
+        for k in first..p.rows.len() { p.rows[k].block = i }
     }
     p
 }

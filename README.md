@@ -34,9 +34,13 @@ Your notes, docs and READMEs are Markdown files, but reading them often means op
 
 <img src="dev/screenshots/diagrams.png" alt="Flowchart, sequence and state diagrams in dark mode" width="720">
 
-**Search that sees everything.** <kbd>⌘F</kbd> finds text in paragraphs, tables, code and even inside diagrams.
+**Search that sees everything.** <kbd>⇧⌘F</kbd> searches the text of every file in the folder and takes you to the exact match. <kbd>⌘F</kbd> finds text in the open page, even inside diagrams.
 
-<img src="dev/screenshots/find.png" alt="Search matches highlighted in a timeline and a Gantt chart" width="720">
+<img src="dev/screenshots/find.png" alt="Matches from every file in the sidebar, and highlighted in a timeline and a Gantt chart" width="720">
+
+**An outline of the page.** See its headings in the sidebar, follow where you are, and click one to go there.
+
+**It remembers your place.** Marrow opens where you left off: the same folder, file and spot on the page. Recent folders wait on the start screen.
 
 **And the rest of what you expect:**
 
@@ -49,7 +53,7 @@ Your notes, docs and READMEs are Markdown files, but reading them often means op
 
 - **Small.** The whole app is about 4.5 MB.
 - **Quiet.** It uses almost no processor time while you read.
-- **Private.** Marrow has no networking code, account or tracking. It does not even download pictures a page links to. Web links open in your browser, and only when you click them.
+- **Private.** Marrow has no networking code, account or tracking. What it remembers stays in one small file on your Mac. It does not even download pictures a page links to. Web links open in your browser, and only when you click them.
 - **Native.** Text is drawn with Apple's CoreText and the window with Metal. There is no Electron and no web view.
 - **Read-only.** It never changes your documents.
 
@@ -101,9 +105,11 @@ That builds Marrow, copies it to `/Applications` and opens it. Choose the `sampl
 |---|---|
 | ⌘O | Open a folder or file |
 | ⌘P | Search file names; ↑ ↓ and Enter pick one |
+| ⇧⌘F | Search the text of every file; ↑ ↓ and Enter pick a match |
 | ⌘F | Find text in the open page |
 | Enter ⇧Enter, ⌘G ⇧⌘G | Next and previous match |
-| ⌘B | Show or hide the explorer |
+| ⌘1 ⌘2 ⌘3 | Files, outline, search |
+| ⌘B | Show or hide the sidebar |
 | ⌘+ ⌘− ⌘0 | Text size |
 | ⌘[ ⌘] | Back and forward |
 | ⌘R | Reload |
@@ -116,7 +122,6 @@ Ideas, bug reports and code are all welcome, and you do not need to know Blood y
 
 - Select and copy text from the page
 - Open a file in Marrow from Finder
-- Remember the last folder
 - More Mermaid kinds, such as git graphs, user journeys and Sankey (today they show their source)
 - Ignore case for letters beyond A to Z when searching
 
