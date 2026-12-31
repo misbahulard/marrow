@@ -1,0 +1,288 @@
+/// Runs the jobs `update` queued: the disk, the window's textures, and macOS.
+namespace marrow.app
+
+const MAX_FILE: u64 = 32_000_000
+const MAX_PICTURE: u64 = 200_000_000
+const MAX_PIXELS: u64 = 24_000_000
+
+
+/// Does everything queued. True when the window must be drawn again.
+pub fn run_jobs(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler: Option<marrow.page.Ruler>) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost, ui.desktop.Host } {
+    let drawn = false
+    while !s.jobs.is_empty() {
+        let jobs = std.mem.replace(mut s.jobs, [])
+        for job in move jobs {
+            if job is .Watch {
+                if watch(mut r, mut s, mut ruler) { drawn = true }
+                continue
+            }
+            drawn = true
+            match move job {
+                .Choose => choose(mut s)
+                .Open { path, anchor, scroll } => {
+                    if show_folder(mut s, path) { continue }
+                    open_file(mut r, mut s, path)
+                    relayout(mut r, mut s, mut ruler)
+                    s.scroll = scroll
+                    s.scroll_by(0.0)
+                    if !anchor.is_empty() { let _ = s.to_anchor(anchor) }
+                    let from = s.scroll - PAGE_TOP
+                    if s.finding { s.seek(from) }
+                }
+                .Expand(ix) => {
+                    if (try marrow.tree.toggle(mut s.nodes, ix)).is_err() { s.nodes[ix].open = false }
+                    s.side_by(0.0)
+                }
+                .Relayout => {
+                    // Keep the row at the top of the window where it is.
+                    let row = s.page.row_at(s.scroll)
+                    let into = if s.page.rows.is_empty() { 0.0 } else { (s.scroll - s.page.tops[row]) / std.f32.max(s.page.rows[row].h, 1.0) }
+                    relayout(mut r, mut s, mut ruler)
+                    if row < s.page.rows.len() { s.scroll = s.page.tops[row] + into * s.page.rows[row].h }
+                    s.scroll_by(0.0)
+                }
+                .Copy(text) => { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) } }
+                .Url(url) => { let _ = (try ui.desktop.open_url(url)).ok() }
+                .Reveal(path) => { let _ = (try ui.desktop.reveal_file(path)).ok() }
+                .Reload => reload(mut r, mut s, mut ruler)
+                .Watch => {}
+            }
+        }
+    }
+    drawn
+}
+
+/// A link to a folder opens it in the explorer and leaves the page alone.
+priv fn show_folder(mut s: State, path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = (try std.sys.Fs.stat(path)) else { return false }
+    if !(st.kind is .Dir) { return false }
+    let _ = s.past.pop() catch { std.NotFound { .. } => Place { path: "", scroll: 0.0 } }
+    s.query = ""
+    s.hits = []
+    s.sidebar = true
+    if marrow.tree.reveal(s.root, mut s.nodes, path) is .Some(at) {
+        if !s.nodes[at].open { let _ = (try marrow.tree.toggle(mut s.nodes, at)).ok() }
+        show_node(mut s, at)
+    }
+    s.jobs.push(.Relayout)
+    true
+}
+
+/// Opens a folder in the explorer, or a file and the folder around it.
+pub fn open_path(mut s: State, given: str) needs { std.sys.Fs } {
+    let path = std.sys.Fs.resolve(given) catch { std.sys.IoError { .. } => given.clone() }
+    let dir = match (try std.sys.Fs.stat(path)) { .Ok(st) => st.kind is .Dir, .Err(_) => false }
+    let root = if dir { path.clone() } else { std.path.parent(path) ?? "/" }
+    s.root = root.clone()
+    s.nodes = marrow.tree.list(root, 0) catch { std.sys.IoError { .. } => [] }
+    s.index = marrow.tree.index(root)
+    s.query = ""
+    s.hits = []
+    s.side_scroll = 0.0
+    s.past.clear()
+    s.future.clear()
+    if !dir {
+        s.jobs.push(.Open { path: path.clone(), anchor: "", scroll: 0.0 })
+        return
+    }
+    s.path = ""
+    s.shown = .Nothing
+    for n in s.nodes {
+        if !n.dir && std.text.eq_ignore_ascii_case(n.name, "readme.md") {
+            s.jobs.push(.Open { path: n.path.clone(), anchor: "", scroll: 0.0 })
+            break
+        }
+    }
+}
+
+priv fn choose(mut s: State) needs { std.sys.Fs, ui.desktop.Host } {
+    let from: Option<str> = if s.root.is_empty() { .None } else { .Some(s.root.clone()) }
+    let ask = ui.desktop.OpenFileOptions { title: .Some("Open"), directory: from, can_choose_files: true, can_choose_directories: true }
+    match (try ui.desktop.open_files(ask)) {
+        .Ok(.Some(paths)) => if !paths.is_empty() { open_path(mut s, paths[0]) }
+        _ => {}
+    }
+}
+
+priv fn drop_pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    let old = std.mem.replace(mut s.pics, Map.new())
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        for k in old.keys_view() {
+            if old.lookup(k) is .Some(.Ready { id, .. }) { w.release_image(id) }
+        }
+    }
+}
+
+priv fn stamp_of(path: str) -> i64 needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) { .Ok(st) => st.modified.ns, .Err(_) => 0 }
+}
+
+priv fn open_file(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost } {
+    drop_pictures(mut r, mut s)
+    s.path = path.clone()
+    s.stamp = stamp_of(path)
+    s.figure = .None
+    s.doc = marrow.doc.Doc {}
+    s.page = marrow.page.Page {}
+    s.found = []
+    if marrow.tree.reveal(s.root, mut s.nodes, path) is .Some(at) { show_node(mut s, at) }
+    let name = std.path.file_name(path) ?? path.clone()
+    let kind = marrow.tree.file_type(name)
+    if kind is .Picture {
+        load_picture(mut r, mut s, path, path)
+        s.shown = .Picture
+        return
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE) catch {
+        std.sys.IoError { .. } => {
+            s.shown = .Notice(if s.stamp == 0 { "\"$name\" was not found." } else { "\"$name\" could not be opened." })
+            return
+        }
+    }
+    let text = bytes.to_str() catch {
+        std.Malformed { .. } => {
+            s.shown = .Notice("\"$name\" is not a text file.")
+            return
+        }
+    }
+    s.shown = .Page
+    s.doc = if kind is .Markdown { marrow.doc.parse(text) } else {
+        let lang = std.text.ascii_lower_str(std.path.extension(name) ?? name)
+        marrow.doc.source_file(move text, lang)
+    }
+}
+
+/// Scrolls the explorer until row `at` shows.
+priv fn show_node(mut s: State, at: u64) {
+    if !s.query.is_empty() { return }
+    let y = at.to_f32() * TREE_ROW_H
+    let view = s.h - TREE_TOP
+    if y < s.side_scroll || y + TREE_ROW_H > s.side_scroll + view {
+        s.side_scroll = 0.0
+        s.side_by(y - view * 0.4)
+    }
+}
+
+priv fn relayout(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler: Option<marrow.page.Ruler>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost } {
+    if !(s.shown is .Page) { return }
+    if ruler.is_none() { ruler = .Some(marrow.page.Ruler.open(r.window_handle(ui.app.MAIN))) }
+    let .Some(rule) = ruler else { return }
+    let set = marrow.page.Setup { width: s.column(), zoom: s.zoom.to_f32() / 100.0, dark: s.dark }
+    s.page = marrow.page.layout(s.doc, rule, set, s.pics)
+    // The first layout says which pictures the page uses; the second knows their sizes.
+    let fresh = false
+    for src in s.page.images.clone() {
+        if s.pics.contains(src) { continue }
+        fresh = true
+        if src.contains("://") || src.starts_with("data:") {
+            s.pics.insert(src.clone(), .Missing)
+        } else {
+            let cut = std.num.min(src.find("?") ?? src.len(), src.find("#") ?? src.len())
+            let file = s.beside(src[0..cut].clone())
+            load_picture(mut r, mut s, src, file)
+        }
+    }
+    if fresh { s.page = marrow.page.layout(s.doc, rule, set, s.pics) }
+    if s.finding {
+        let at = s.found_at
+        s.seek(0.0)
+        if at < s.found.len() { s.found_at = at }
+    }
+}
+
+priv fn load_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, key: str, file: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost } {
+    let got: marrow.page.Picture = .Missing
+    if (try read_picture(file)) is .Ok(pic) {
+        let _ = r.with_window(ui.app.MAIN) { mut w =>
+            let id = w.upload_image(pic.image.pixels, pic.image.w.to_u64(), pic.image.h.to_u64())
+            if !id.is_none() { got = .Ready { id, w: pic.w, h: pic.h } }
+        }
+    }
+    s.pics.insert(key.clone(), got)
+}
+
+/// Pixels, and the size to show them at in points.
+struct Loaded {
+    image: image.Image
+    w: f32
+    h: f32
+}
+
+@derive(Copy)
+priv struct Unreadable {}
+
+priv fn read_picture(file: str) -> Loaded needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Unreadable } {
+    if std.text.ascii_lower_str(file).ends_with(".svg") {
+        let plain = convert(file, 0)?
+        let w = plain.w.to_f32()
+        let h = plain.h.to_f32()
+        // Twice the size keeps the drawing sharp on a Retina display.
+        let long = std.num.min(std.num.max(plain.w, plain.h).to_u64() * 2, 4096)
+        let sharp = convert(file, long) catch { Unreadable {} => plain }
+        return Loaded { image: move sharp, w, h }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(file, MAX_PICTURE) catch { std.sys.IoError { .. } => fail Unreadable {} }
+    match (try image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS })) {
+        .Ok(img) => {
+            let w = img.w.to_f32()
+            let h = img.h.to_f32()
+            Loaded { image: move img, w, h }
+        }
+        // Too big to show whole, or a format only macOS reads (TIFF, HEIC).
+        .Err(e) => {
+            let img = convert(file, if e is .PixelLimit { .. } { 3000 } else { 0 })?
+            let w = img.w.to_f32()
+            let h = img.h.to_f32()
+            Loaded { image: move img, w, h }
+        }
+    }
+}
+
+/// A picture through macOS's own converter, its long side `long` pixels when not zero.
+priv fn convert(file: str, long: u64) -> image.Image needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Unreadable } {
+    let dir = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let out = std.path.join(dir, "marrow-${std.sys.Process.pid()}.png")
+    let cmd = std.sys.command("/usr/bin/sips")
+    cmd.args.push("-s")
+    cmd.args.push("format")
+    cmd.args.push("png")
+    if long > 0 {
+        cmd.args.push("-Z")
+        cmd.args.push(std.text.show(long))
+    }
+    cmd.args.push(file.clone())
+    cmd.args.push("--out")
+    cmd.args.push(out.clone())
+    std.sys.timeout(mut cmd, 10_000_000_000)
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let bytes = (try std.sys.Fs.read_regular_bounded(out, MAX_PICTURE)).ok()
+    let _ = (try std.sys.Fs.remove(out)).ok()
+    let .Some(png) = bytes else { fail Unreadable {} }
+    if ran.is_none() { fail Unreadable {} }
+    image.decode(png, image.Caps { max_pixels: MAX_PIXELS }) catch { _ => fail Unreadable {} }
+}
+
+/// Reads the open file and the folder again, staying at the same place.
+priv fn reload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler: Option<marrow.page.Ruler>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost } {
+    if s.root.is_empty() { return }
+    if (try marrow.tree.refresh(s.root, s.nodes)) is .Ok(nodes) { s.nodes = nodes.clone() }
+    s.index = marrow.tree.index(s.root)
+    if s.path.is_empty() { return }
+    let scroll = s.scroll
+    let path = s.path.clone()
+    open_file(mut r, mut s, path)
+    relayout(mut r, mut s, mut ruler)
+    s.scroll = scroll
+    s.scroll_by(0.0)
+}
+
+/// Follows edits other programs make. True when something changed.
+priv fn watch(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler: Option<marrow.page.Ruler>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost } {
+    if s.path.is_empty() { return false }
+    let now = stamp_of(s.path)
+    // A file that vanished stays on screen: editors often replace a file as they save.
+    if now == s.stamp || now == 0 { return false }
+    reload(mut r, mut s, mut ruler)
+    true
+}

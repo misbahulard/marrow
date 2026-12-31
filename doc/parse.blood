@@ -1,0 +1,480 @@
+/// Turns `md`'s block and inline events into a `Doc`.
+namespace marrow.doc
+
+priv enum Frame {
+    Quote { tone: Tone, fresh: bool }
+    Item { marker: Marker }
+}
+
+priv struct Builder {
+    out: Doc
+    frames: Vec<Frame>
+    counters: Vec<u64>
+    slugs: Map<str, u64>
+}
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+priv fn indent_of(frames: Vec<Frame>) -> f32 {
+    let x: f32 = 0.0
+    for f in frames {
+        x += match f {
+            .Quote { .. } => QUOTE_INDENT
+            .Item { .. } => LIST_INDENT
+        }
+    }
+    x
+}
+
+priv fn bars_of(frames: Vec<Frame>) -> Vec<Bar> {
+    let out: Vec<Bar> = []
+    let x: f32 = 0.0
+    for f in frames {
+        match f {
+            .Quote { tone, .. } => {
+                out.push(Bar { x, tone })
+                x += QUOTE_INDENT
+            }
+            .Item { .. } => x += LIST_INDENT
+        }
+    }
+    out
+}
+
+/// The innermost item's marker, handed to the first block inside it only.
+priv fn take_marker(mut frames: Vec<Frame>) -> Marker {
+    if frames.is_empty() { return .None }
+    let last = frames.len() - 1
+    let got: Marker = match frames[last] {
+        .Item { marker } => marker
+        .Quote { .. } => .None
+    }
+    if frames[last] is .Item { .. } { frames[last] = .Item { marker: .None } }
+    got
+}
+
+priv fn settle_quote(mut frames: Vec<Frame>) {
+    if frames.is_empty() { return }
+    let last = frames.len() - 1
+    let tone: Tone = match frames[last] {
+        .Quote { tone, .. } => tone
+        .Item { .. } => return
+    }
+    frames[last] = .Quote { tone, fresh: false }
+}
+
+priv fn push_block(mut b: Builder, move kind: Kind, tight: bool) {
+    let marker = take_marker(mut b.frames)
+    settle_quote(mut b.frames)
+    b.out.blocks.push(Block {
+        kind: move kind
+        indent: indent_of(b.frames)
+        bars: bars_of(b.frames)
+        marker
+        tight
+    })
+}
+
+/// `[!NOTE]` and its siblings on the first line of a quote.
+priv fn alert_tone(line: str) -> Tone {
+    match std.text.ascii_lower_str(line.trim()) {
+        "[!note]" => .Note
+        "[!tip]" => .Tip
+        "[!important]" => .Important
+        "[!warning]" => .Warning
+        "[!caution]" => .Caution
+        _ => .Plain
+    }
+}
+
+priv fn in_fresh_quote(frames: Vec<Frame>) -> bool {
+    if frames.is_empty() { return false }
+    frames[frames.len() - 1] is .Quote { fresh: true, .. }
+}
+
+/// Reads one attribute out of an HTML tag: `attr(tag, "src")`.
+pub fn attr(tag: str, name: str) -> str {
+    let low = std.text.ascii_lower_str(tag)
+    let from: u64 = 0
+    while from < low.len() {
+        let at = low.find_from(name, from) ?? low.len()
+        if at >= low.len() { return "" }
+        let i = at + name.len()
+        let starts = at > 0 && (low.byte(at - 1) == ' ' || low.byte(at - 1) == '\n' || low.byte(at - 1) == '\t')
+        while i < low.len() && low.byte(i) == ' ' { i += 1 }
+        if starts && i < low.len() && low.byte(i) == '=' {
+            i += 1
+            while i < low.len() && low.byte(i) == ' ' { i += 1 }
+            if i >= low.len() { return "" }
+            let q = low.byte(i)
+            if q == '"' || q == '\'' {
+                let end = i + 1
+                while end < low.len() && low.byte(end) != q { end += 1 }
+                return tag[(i + 1)..end].clone()
+            }
+            let end = i
+            while end < low.len() && low.byte(end) != ' ' && low.byte(end) != '>' { end += 1 }
+            return tag[i..end].clone()
+        }
+        from = at + name.len()
+    }
+    ""
+}
+
+priv struct InlineState {
+    bold: u64 = 0
+    italic: u64 = 0
+    strike: u64 = 0
+    code: u64 = 0
+    link: u32 = 0
+    /// Inside `<!-- -->`, `<style>` or `<script>`, where text is not shown.
+    hidden: bool = false
+    /// Depth of an open Markdown image, whose events are its alt text.
+    image: u64 = 0
+    alt: str = ""
+    src: str = ""
+}
+
+priv fn look_of(st: InlineState) -> Look {
+    Look { bold: st.bold > 0, italic: st.italic > 0, strike: st.strike > 0, code: st.code > 0, link: st.link }
+}
+
+priv fn put_text(mut out: Vec<Span>, st: InlineState, text: str) {
+    if text.is_empty() || st.hidden { return }
+    out.push(.Text { text: text.clone(), look: look_of(st) })
+}
+
+priv fn step(n: u64, closing: bool) -> u64 {
+    if closing { if n > 0 { n - 1 } else { 0 } } else { n + 1 }
+}
+
+/// Applies one HTML tag. Unknown tags vanish and their text stays, as a browser would do.
+priv fn html_tag(tag: str, mut st: InlineState, mut out: Vec<Span>, mut links: Vec<str>) {
+    if tag.starts_with("<!--") { return }
+    let closing = tag.starts_with("</")
+    let from: u64 = if closing { 2 } else { 1 }
+    let to = from
+    while to < tag.len() && tag.byte(to) != ' ' && tag.byte(to) != '>' && tag.byte(to) != '/' && tag.byte(to) != '\n' { to += 1 }
+    if from >= tag.len() { return }
+    match std.text.ascii_lower_str(tag[from..to].clone()) {
+        "b" | "strong" | "summary" | "th" | "h1" | "h2" | "h3" | "h4" => {
+            st.bold = step(st.bold, closing)
+            if closing { out.push(.Break) }
+        }
+        "i" | "em" => st.italic = step(st.italic, closing)
+        "s" | "del" | "strike" => st.strike = step(st.strike, closing)
+        "code" | "kbd" | "samp" | "tt" => st.code = step(st.code, closing)
+        "br" | "p" | "div" | "tr" | "li" => out.push(.Break)
+        "td" => if closing { put_text(mut out, st, "   ") }
+        "style" | "script" => st.hidden = !closing
+        "a" => {
+            if closing { st.link = 0 } else {
+                let href = attr(tag, "href")
+                if !href.is_empty() {
+                    links.push(move href)
+                    st.link = links.len().to_u32()
+                }
+            }
+        }
+        "img" => {
+            let src = attr(tag, "src")
+            let w = std.num.parse_f64(attr(tag, "width")) ?? 0.0
+            if !src.is_empty() {
+                out.push(.Image { src: move src, alt: attr(tag, "alt"), link: st.link, width: w.to_f32() })
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Decodes the entities that turn up in raw HTML. Markdown text is already decoded by `md`.
+priv fn entities(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    s.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+/// A raw HTML block, read as inline text and images.
+pub fn html_spans(src: str, mut links: Vec<str>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let st = InlineState {}
+    let at: u64 = 0
+    while at < src.len() {
+        let open = src.find_from("<", at) ?? src.len()
+        if open > at {
+            let words = src[at..open].clone().replace("\n", " ")
+            if !words.trim().is_empty() { put_text(mut out, st, entities(words)) }
+        }
+        if open >= src.len() { break }
+        let close = if src[open..].starts_with("<!--") {
+            let e = src.find_from("-->", open) ?? src.len()
+            if e < src.len() { e + 3 } else { e }
+        } else {
+            let e = src.find_from(">", open) ?? src.len()
+            if e < src.len() { e + 1 } else { e }
+        }
+        html_tag(src[open..close], mut st, mut out, mut links)
+        at = close
+    }
+    trim_breaks(move out)
+}
+
+/// Drops leading, trailing and doubled breaks.
+priv fn trim_breaks(move spans: Vec<Span>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let owed = false
+    for s in move spans {
+        if s is .Break {
+            owed = !out.is_empty()
+        } else {
+            if owed { out.push(.Break) }
+            owed = false
+            out.push(move s)
+        }
+    }
+    out
+}
+
+priv fn on_inline(ev: md.Inline, mut st: InlineState, mut out: Vec<Span>, mut links: Vec<str>) {
+    if st.image > 0 {
+        match ev {
+            .Text { text } | .Code { text } => st.alt.push(text_of(text))
+            .Image { .. } => st.image += 1
+            .EndImage => {
+                st.image -= 1
+                if st.image == 0 {
+                    let src = std.mem.replace(mut st.src, "")
+                    let alt = std.mem.replace(mut st.alt, "")
+                    out.push(.Image { src: move src, alt: move alt, link: st.link, width: 0.0 })
+                }
+            }
+            _ => {}
+        }
+        return
+    }
+    match ev {
+        .Text { text } => put_text(mut out, st, text_of(text))
+        .Code { text } => {
+            st.code += 1
+            put_text(mut out, st, text_of(text))
+            st.code -= 1
+        }
+        .Html { text } => html_tag(text_of(text), mut st, mut out, mut links)
+        .Autolink { kind, text, .. } => {
+            let shown = text_of(text)
+            links.push(match kind {
+                .Email => "mailto:$shown"
+                .Www => "http://$shown"
+                _ => shown.clone()
+            })
+            let before = st.link
+            st.link = links.len().to_u32()
+            put_text(mut out, st, shown)
+            st.link = before
+        }
+        .Open { tag } => match tag {
+            .Em => st.italic += 1
+            .Strong => st.bold += 1
+            .Del => st.strike += 1
+        }
+        .Close { tag } => match tag {
+            .Em => st.italic = step(st.italic, true)
+            .Strong => st.bold = step(st.bold, true)
+            .Del => st.strike = step(st.strike, true)
+        }
+        .Link { dest, .. } => {
+            links.push(text_of(dest))
+            st.link = links.len().to_u32()
+        }
+        .EndLink => st.link = 0
+        .Image { dest, .. } => {
+            st.image = 1
+            st.src = text_of(dest)
+        }
+        .EndImage => {}
+        .Break { kind } => if kind is .Hard { out.push(.Break) } else { put_text(mut out, st, " ") }
+    }
+}
+
+priv fn inline_spans(mut inl: md.Inlines, text: [u8], mut links: Vec<str>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let st = InlineState {}
+    inl.parse(text) { ev => on_inline(ev, mut st, mut out, mut links) }
+    out
+}
+
+priv fn cell_spans(mut inl: md.Inlines, text: [u8], mut links: Vec<str>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let st = InlineState {}
+    inl.parse_cell(text) { ev => on_inline(ev, mut st, mut out, mut links) }
+    out
+}
+
+priv fn unique_slug(mut b: Builder, title: str) -> str {
+    let base = slug(title)
+    let seen = b.slugs.get(base) ?? 0
+    b.slugs.insert(base.clone(), seen + 1)
+    if seen == 0 { base } else { "$base-$seen" }
+}
+
+priv fn cell_align(a: md.Align) -> CellAlign {
+    match a {
+        .None | .Left => .Left
+        .Center => .Center
+        .Right => .Right
+    }
+}
+
+/// `text` is the table's own slice, which both the header cells and `layout.body` index.
+priv fn table_of(mut b: Builder, batch: md.Batch, text: [u8], layout: md.TableLayout, mut inl: md.Inlines) -> Kind {
+    let aligns: Vec<CellAlign> = []
+    let cells: Vec<Cell> = []
+    for i in layout.start..layout.end {
+        let col = batch.columns[i]
+        aligns.push(cell_align(col.align))
+        cells.push(Cell { spans: cell_spans(mut inl, col.cell.slice(text), mut b.out.links) })
+    }
+    let at = layout.body
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text[end] != '\n' { end += 1 }
+        let row = text[at..end]
+        let parts: Vec<md.Span> = []
+        md.split_table_row(row, mut parts)
+        if !parts.is_empty() {
+            for c in 0..aligns.len() {
+                let spans: Vec<Span> = if c < parts.len() {
+                    cell_spans(mut inl, parts[c].slice(row), mut b.out.links)
+                } else { [] }
+                cells.push(Cell { spans: move spans })
+            }
+        }
+        at = end + 1
+    }
+    .Table { aligns: move aligns, cells: move cells }
+}
+
+/// The first word of a fence's info string, without the braces of ```` ```{mermaid} ````.
+priv fn fence_lang(info: str) -> str {
+    let s = info.trim().replace("{", "").replace("}", "")
+    let end: u64 = 0
+    while end < s.len() && s.byte(end) != ' ' && s.byte(end) != ',' { end += 1 }
+    std.text.ascii_lower_str(s[0..end].clone())
+}
+
+priv fn on_para(mut b: Builder, batch: md.Batch, text: [u8], tight: bool, mut inl: md.Inlines) {
+    let body = text
+    if in_fresh_quote(b.frames) {
+        let eol: u64 = 0
+        while eol < text.len() && text[eol] != '\n' { eol += 1 }
+        let tone = alert_tone(text_of(text[0..eol]))
+        if !(tone is .Plain) {
+            let last = b.frames.len() - 1
+            b.frames[last] = .Quote { tone, fresh: false }
+            push_block(mut b, .AlertTitle { tone }, true)
+            if eol + 1 >= text.len() { return }
+            body = text[(eol + 1)..text.len()]
+        }
+    }
+    let spans = inline_spans(mut inl, body, mut b.out.links)
+    push_block(mut b, .Para { spans: move spans }, tight)
+}
+
+priv fn pop_item(mut b: Builder) {
+    // An item with nothing in it still shows its marker.
+    if !b.frames.is_empty() {
+        let last = b.frames.len() - 1
+        if b.frames[last] is .Item { marker } && !(marker is .None) {
+            push_block(mut b, .Para { spans: [] }, true)
+        }
+    }
+    b.frames.truncate(if b.frames.is_empty() { 0 } else { b.frames.len() - 1 })
+}
+
+priv fn on_block(mut b: Builder, batch: md.Batch, at: u64, mut inl: md.Inlines) {
+    match batch.events[at] {
+        .Quote { count } => {
+            // A quote opening inside an item must not steal that item's marker.
+            for _ in 0..count { b.frames.push(.Quote { tone: .Plain, fresh: true }) }
+        }
+        .EndQuote { count } => {
+            for _ in 0..count { b.frames.truncate(b.frames.len() - 1) }
+        }
+        .Item { kind, position, task } => {
+            if position is .First { .. } {
+                b.counters.push(match kind { .Ordered { start } => start, .Bullet => 0 })
+            } else {
+                let top = b.counters.len() - 1
+                b.counters[top] += 1
+            }
+            let marker: Marker = match task {
+                .Checked => .Task { done: true }
+                .Unchecked => .Task { done: false }
+                .None => match kind {
+                    .Bullet => .Bullet { depth: b.counters.len() - 1 }
+                    .Ordered { .. } => .Number { n: b.counters[b.counters.len() - 1] }
+                }
+            }
+            b.frames.push(.Item { marker })
+        }
+        .EndItem => pop_item(mut b)
+        .EndList { count, .. } => {
+            for _ in 0..count {
+                pop_item(mut b)
+                b.counters.truncate(b.counters.len() - 1)
+            }
+        }
+        .Heading { level, text } => {
+            let spans = inline_spans(mut inl, text.slice(batch.text), mut b.out.links)
+            let id = unique_slug(mut b, plain(spans))
+            push_block(mut b, .Heading { level, spans: move spans, slug: move id }, false)
+        }
+        .Para { text, .. } => on_para(mut b, batch, text.slice(batch.text), md.is_tight_para(batch.events, at), mut inl)
+        .Rule => push_block(mut b, .Rule, false)
+        .Code { info, text } => {
+            let lang = fence_lang(text_of(info.slice(batch.text)))
+            let src = text_of(text.slice(batch.text))
+            while src.ends_with("\n") { src = src[0..(src.len() - 1)].clone() }
+            if lang == "mermaid" {
+                push_block(mut b, .Mermaid { text: move src }, false)
+            } else {
+                push_block(mut b, .Code { lang: move lang, text: move src }, false)
+            }
+        }
+        .Raw { text } => {
+            let spans = html_spans(text_of(text.slice(batch.text)), mut b.out.links)
+            if !spans.is_empty() { push_block(mut b, .Para { spans: move spans }, false) }
+        }
+        .Table { text, layout } => {
+            let kind = table_of(mut b, batch, text.slice(batch.text), layout, mut inl)
+            push_block(mut b, move kind, false)
+        }
+    }
+}
+
+/// Splits a leading `---` YAML block off `src`. Returns the front matter and where the body starts.
+pub fn front_matter(src: str) -> (str, u64) {
+    if !src.starts_with("---\n") { return ("", 0) }
+    let end = src.find_from("\n---\n", 3) ?? src.len()
+    if end >= src.len() { return ("", 0) }
+    if end <= 4 { return ("", end + 5) }
+    (src[4..end].clone(), end + 5)
+}
+
+/// Parses GitHub-flavoured Markdown.
+pub fn parse(src: str) -> Doc {
+    let unix = src.replace("\r\n", "\n")
+    let (meta, from) = front_matter(unix)
+    let b = Builder { out: Doc {}, frames: [], counters: [], slugs: Map.new() }
+    if !meta.is_empty() { push_block(mut b, .Code { lang: "yaml", text: move meta }, false) }
+    md.parse_events(unix[from..], .Gfm) { batch, mut inl =>
+        for i in 0..batch.events.len() { on_block(mut b, batch, i, mut inl) }
+    }
+    move b.out
+}
+
+/// Shows any other text file as one highlighted code block.
+pub fn source_file(move text: str, lang: str) -> Doc {
+    // The last line's end is not another line.
+    let end = text.len() - (if text.ends_with("\r\n") { 2 } else if text.ends_with("\n") { 1 } else { 0 })
+    Doc { blocks: [Block { kind: .Code { lang: lang.clone(), text: text[0..end].clone() } }] }
+}

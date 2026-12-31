@@ -1,0 +1,375 @@
+/// Lays a `Doc` out into a `Page` of rows.
+namespace marrow.page
+
+@derive(Copy, Eq)
+pub struct Setup {
+    /// Width of the text column in points.
+    pub width: f32
+    pub zoom: f32 = 1.0
+    pub dark: bool = true
+}
+
+const BODY_PT: f32 = 15.0
+/// Long code is cut into rows of this many lines, so only what shows is drawn.
+const CODE_ROW_LINES: u64 = 48
+
+priv fn heading_type(level: u64, zoom: f32) -> Type {
+    let size: f32 = match level {
+        1 => 28.0
+        2 => 22.0
+        3 => 18.0
+        4 => 16.0
+        _ => 14.5
+    }
+    Type { size: size * zoom, line: size * zoom * 1.3, bold: true, ink: if level >= 6 { .Muted } else { .Text } }
+}
+
+/// Space above a block.
+priv fn gap_above(b: marrow.doc.Block, above: Option<view marrow.doc.Block>) -> f32 {
+    let .Some(a) = above else { return 0.0 }
+    if a.kind is .AlertTitle { .. } { return 3.0 }
+    match b.kind {
+        .Heading { level, .. } => if level <= 2 { 30.0 } else { 24.0 }
+        .Rule => 22.0
+        .AlertTitle { .. } => 18.0
+        _ => if b.tight && a.tight { 5.0 } else { 14.0 }
+    }
+}
+
+priv fn push_row(mut p: Page, move row: Row) {
+    p.tops.push(p.height() + row.h)
+    p.rows.push(move row)
+}
+
+/// Quote bars beside a row. A bar the block above also has runs up through the gap.
+priv fn put_bars(mut row: Row, b: marrow.doc.Block, above: Option<view marrow.doc.Block>, gap: f32, z: f32) {
+    for i in 0..b.bars.len() {
+        let bar = b.bars[i]
+        let joined = if above is .Some(a) { i < a.bars.len() && a.bars[i] == bar && !(b.kind is .AlertTitle { .. }) } else { false }
+        let top = if joined { 0.0 } else { gap }
+        row.fills.push(Fill { at: ui.Rect.new(bar.x * z, top, 3.0, row.h - top), ink: .Quote { tone: bar.tone } })
+    }
+}
+
+priv fn put_marker(mut row: Row, r: Ruler, m: marrow.doc.Marker, x: f32, gap: f32, z: f32) needs { ui.WindowHost } {
+    let size = BODY_PT * z
+    let mid = gap + size * 0.8
+    match m {
+        .None => {}
+        .Bullet { depth } => {
+            let d = 5.0 * z
+            row.fills.push(Fill { at: ui.Rect.new(x - 15.0 * z, mid - d * 0.5, d, d), ink: .Muted, radius: if depth % 3 == 2 { 0.0 } else { d * 0.5 }, hollow: depth % 3 == 1 })
+        }
+        .Number { n } => {
+            let label = "$n."
+            let w = r.width(label, ui.FACE_REGULAR, size)
+            let up = r.up(ui.FACE_REGULAR, size)
+            let down = r.down(ui.FACE_REGULAR, size)
+            row.runs.push(Run { at: ui.Rect.new(x - 7.0 * z - w, mid - (up + down) * 0.5, w, up + down), text: move label, face: ui.FACE_REGULAR, size, ink: .Muted })
+        }
+        .Task { done } => {
+            let d = 14.0 * z
+            let at = ui.Rect.new(x - 21.0 * z, mid - d * 0.5, d, d)
+            row.fills.push(Fill { at, ink: if done { .Check } else { .Muted }, radius: 3.5 * z, hollow: !done })
+            if done {
+                let tick = 10.5 * z
+                let w = r.width("✓", ui.FACE_BOLD, tick)
+                let up = r.up(ui.FACE_BOLD, tick)
+                let down = r.down(ui.FACE_BOLD, tick)
+                row.runs.push(Run { at: ui.Rect.new(at.x + (d - w) * 0.5, mid - (up + down) * 0.5, w, up + down), text: "✓", face: ui.FACE_BOLD, size: tick, ink: .OnCheck })
+            }
+        }
+    }
+}
+
+priv fn new_flow(move row: Row, x: f32, w: f32, y: f32) -> Flow {
+    Flow { row: move row, x, w: std.f32.max(w, 40.0), y }
+}
+
+priv struct Seg { from: u64, to: u64, tone: syntax.Tone }
+
+/// Coloured stretches of a line, with blanks folded into the stretch before them.
+priv fn segments(mut lexer: syntax.Lexer, line: str) -> Vec<Seg> {
+    let spans: Vec<syntax.Span> = []
+    syntax.lex_line(mut lexer, line, mut spans)
+    let out: Vec<Seg> = []
+    for s in spans {
+        if s.end <= s.start { continue }
+        let n = out.len()
+        if n > 0 && (out[n - 1].tone == s.tone || s.tone is .Space) {
+            out[n - 1].to = s.end
+        } else {
+            out.push(Seg { from: s.start, to: s.end, tone: s.tone })
+        }
+    }
+    out
+}
+
+priv fn lexer_for(lang: str) -> syntax.Lexer {
+    if lang.is_empty() || lang == "text" || lang == "txt" || lang == "plain" { return syntax.start("plain") }
+    if syntax.lang_from_name(lang) is .Plain { syntax.start("generic") } else { syntax.start(lang) }
+}
+
+priv fn code_rows(mut p: Page, r: Ruler, b: marrow.doc.Block, above: Option<view marrow.doc.Block>, ix: u64, lang: str, text: str, s: Setup, gap0: f32) needs { ui.WindowHost } {
+    let z = s.zoom
+    let x = b.indent * z
+    let w = std.f32.max(s.width - x, 80.0)
+    let size = 13.0 * z
+    let line_h = size * 1.5
+    let pad_x = 14.0 * z
+    let pad_y = 12.0 * z
+    let adv = std.f32.max(r.width("0", ui.FACE_MONO, size), 1.0)
+    let cols = std.num.max(((w - pad_x * 2.0) / adv).to_u64(), 8)
+    let up = r.up(ui.FACE_MONO, size)
+    let box = up + r.down(ui.FACE_MONO, size)
+    let lexer = lexer_for(lang)
+    let lines = text.replace("\t", "    ").split("\n")
+    let at: u64 = 0
+    while at < lines.len() {
+        let end = std.num.min(lines.len(), at + CODE_ROW_LINES)
+        let first = at == 0
+        let last = end == lines.len()
+        let gap = if first { gap0 } else { 0.0 }
+        let row = Row { h: 0.0, copies: if first { .Some(ix) } else { .None } }
+        let y = gap + (if first { pad_y } else { 0.0 })
+        for li in at..end {
+            let line: view str = lines[li]
+            row.say.push(line)
+            row.say.push("\n")
+            let ascii = line.is_ascii()
+            let segs = segments(mut lexer, line)
+            let from: u64 = 0
+            let join: Join = .Apart
+            loop {
+                // One screen line of a wrapped source line.
+                let to = line.floor_char_boundary(std.num.min(line.len(), from + cols))
+                if to <= from { to = line.len() }
+                for g in segs {
+                    let a = std.num.max(g.from, from)
+                    let z1 = std.num.min(g.to, to)
+                    if a >= z1 { continue }
+                    let part = line[a..z1].clone()
+                    let rx = if ascii { (a - from).to_f32() * adv } else { r.width(line[from..a].clone(), ui.FACE_MONO, size) }
+                    let rw = if ascii { (z1 - a).to_f32() * adv } else { r.width(part, ui.FACE_MONO, size) }
+                    row.runs.push(Run {
+                        at: ui.Rect.new(x + pad_x + rx, y + (line_h - box) * 0.5, rw, box)
+                        text: move part
+                        face: ui.FACE_MONO
+                        size
+                        ink: .Syntax { tone: g.tone }
+                        join
+                    })
+                    join = .Same
+                }
+                y += line_h
+                from = to
+                if from >= line.len() { break }
+            }
+        }
+        row.h = y + (if last { pad_y } else { 0.0 })
+        let back = Fill { at: ui.Rect.new(x, gap, w, row.h - gap), ink: .CodeFill, radius: if first && last { 8.0 } else { 0.0 } }
+        let fills: Vec<Fill> = [back]
+        row.fills = move fills
+        put_bars(mut row, b, if first { above } else { .Some(b) }, gap, z)
+        if first { put_marker(mut row, r, b.marker, x, gap + pad_y, z) }
+        push_row(mut p, move row)
+        at = end
+    }
+}
+
+/// Column widths: natural when they fit, otherwise the wide columns share what the narrow leave.
+priv fn fit_columns(natural: Vec<f32>, room: f32) -> Vec<f32> {
+    let total: f32 = 0.0
+    for n in natural { total += n }
+    if total <= room { return natural.clone() }
+    let out: Vec<f32> = Vec.filled(natural.len(), 0.0)
+    let left = room
+    let open = natural.len()
+    let settled = true
+    while settled && open > 0 {
+        settled = false
+        let share = left / open.to_f32()
+        for i in 0..natural.len() {
+            if out[i] == 0.0 && natural[i] <= share && open > 0 {
+                out[i] = natural[i]
+                left -= natural[i]
+                open -= 1
+                settled = true
+            }
+        }
+    }
+    for i in 0..natural.len() {
+        if out[i] == 0.0 { out[i] = std.f32.max(left / std.num.max(open, 1).to_f32(), 24.0) }
+    }
+    out
+}
+
+priv fn table_rows(mut p: Page, r: Ruler, b: marrow.doc.Block, above: Option<view marrow.doc.Block>, aligns: Vec<marrow.doc.CellAlign>, cells: Vec<marrow.doc.Cell>, s: Setup, gap0: f32, pics: Map<str, Picture>) needs { ui.WindowHost } {
+    let n = aligns.len()
+    if n == 0 { return }
+    let z = s.zoom
+    let x = b.indent * z
+    let room = std.f32.max(s.width - x, 80.0)
+    let pad_x = 12.0 * z
+    let pad_y = 7.0 * z
+    let t = Type { size: 14.0 * z, line: 21.0 * z }
+    let natural: Vec<f32> = Vec.filled(n, 24.0)
+    for i in 0..cells.len() {
+        let f = new_flow(Row { h: 0.0 }, 0.0, 100000.0, 0.0)
+        flow(mut f, r, cells[i].spans, Type { bold: i < n, ..t }, pics, mut p.images)
+        natural[i % n] = std.f32.max(natural[i % n], std.f32.ceil(f.widest) + 1.0 + pad_x * 2.0)
+    }
+    let widths = fit_columns(natural, room)
+    let total: f32 = 0.0
+    for w in widths { total += w }
+    let count = cells.len() / n
+    for ri in 0..count {
+        let first = ri == 0
+        let gap = if first { gap0 } else { 0.0 }
+        let row = Row { h: 0.0 }
+        let cx = x
+        let bottom = gap + t.line + pad_y * 2.0
+        for c in 0..n {
+            let f = new_flow(move row, cx + pad_x, widths[c] - pad_x * 2.0, gap + pad_y)
+            f.align = aligns[c]
+            flow(mut f, r, cells[ri * n + c].spans, Type { bold: first, ..t }, pics, mut p.images)
+            bottom = std.f32.max(bottom, f.y + pad_y)
+            row = move f.row
+            cx += widths[c]
+        }
+        row.h = bottom + (if ri + 1 == count { 1.0 } else { 0.0 })
+        let fills: Vec<Fill> = []
+        if first { fills.push(Fill { at: ui.Rect.new(x, gap, total, bottom - gap), ink: .HeadFill }) }
+        fills.push(Fill { at: ui.Rect.new(x, gap, total, 1.0), ink: .Line })
+        if ri + 1 == count { fills.push(Fill { at: ui.Rect.new(x, bottom, total, 1.0), ink: .Line }) }
+        let lx = x
+        for c in 0..(n + 1) {
+            fills.push(Fill { at: ui.Rect.new(lx, gap, 1.0, bottom - gap), ink: .Line })
+            if c < n { lx += widths[c] }
+        }
+        // Grid first, so code chips and underlines inside the cells stay on top.
+        fills.append_move(std.mem.replace(mut row.fills, []))
+        row.fills = move fills
+        put_bars(mut row, b, if first { above } else { .Some(b) }, gap, z)
+        push_row(mut p, move row)
+    }
+}
+
+/// Why a diagram did not draw, in words for the reader.
+pub fn diagram_error(e: mermaid.Error) -> str {
+    match e {
+        .Empty => "This diagram is empty."
+        .UnsupportedDiagram { header, .. } => "Marrow cannot draw \"$header\" diagrams yet. Here is the source."
+        .Syntax { line, message, .. } => "Mermaid syntax error on line $line: $message"
+        .LimitExceeded { line, .. } => "This diagram is too large to draw (line $line)."
+    }
+}
+
+priv fn diagram_scene(text: str, r: Ruler, width: f32, s: Setup) -> mermaid.Scene fails { mermaid.Error } {
+    let z = s.zoom
+    let base = if s.dark { mermaid.Style.dark() } else { mermaid.Style.light() }
+    // Match the page, so labels cover the lines behind them without a visible box.
+    let paper = color.from_rgba_u32(if s.dark { 0x1B1C1FFF } else { 0xFFFFFFFF })
+    let style = mermaid.Style {
+        surface: paper
+        label_bg: paper
+        node_fill: color.from_rgba_u32(if s.dark { 0x26282EFF } else { 0xF6F8FAFF })
+        node_border: color.from_rgba_u32(if s.dark { 0xD8434DFF } else { 0x9E1120FF })
+        font_pt: 13.0 * z
+        edge_font_pt: 12.0 * z
+        title_font_pt: 15.0 * z
+        max_width: width
+        padding: 12.0 * z
+        node_spacing: 36.0 * z
+        rank_spacing: 46.0 * z
+        node_pad_x: 16.0 * z
+        node_pad_y: 10.0 * z
+        min_node_w: 48.0 * z
+        min_node_h: 34.0 * z
+        wrap_width: 200.0 * z
+        ..base
+    }
+    marrow.diagram.scene(text, style, r.advances())?
+}
+
+priv fn note_row(mut p: Page, r: Ruler, b: marrow.doc.Block, above: Option<view marrow.doc.Block>, words: str, ink: Ink, s: Setup, gap: f32) needs { ui.WindowHost } {
+    let z = s.zoom
+    let x = b.indent * z
+    let f = new_flow(Row { h: 0.0 }, x, s.width - x, gap)
+    let none: Map<str, Picture> = Map.new()
+    let spans: Vec<marrow.doc.Span> = [.Text { text: words.clone(), look: marrow.doc.Look {} }]
+    flow(mut f, r, spans, Type { size: 13.0 * z, line: 20.0 * z, ink }, none, mut p.images)
+    let row = move f.row
+    row.h = f.y
+    put_bars(mut row, b, above, gap, z)
+    push_row(mut p, move row)
+}
+
+priv fn diagram_rows(mut p: Page, r: Ruler, b: marrow.doc.Block, above: Option<view marrow.doc.Block>, ix: u64, text: str, s: Setup, gap: f32) needs { ui.WindowHost } {
+    let x = b.indent * s.zoom
+    let w = std.f32.max(s.width - x, 80.0)
+    match (try diagram_scene(text, r, w, s)) {
+        .Ok(scene) => {
+            let scale = if scene.width > w { w / scene.width } else { 1.0 }
+            let sw = scene.width * scale
+            let sh = scene.height * scale
+            let row = Row { h: gap + sh, say: "Diagram. $text" }
+            row.figure = .Some(Figure { scene: scene.clone(), scale, x: x + (w - sw) * 0.5, y: gap })
+            put_bars(mut row, b, above, gap, s.zoom)
+            push_row(mut p, move row)
+        }
+        .Err(e) => {
+            note_row(mut p, r, b, above, diagram_error(e), .Alarm, s, gap)
+            code_rows(mut p, r, b, .Some(b), ix, "text", text, s, 6.0 * s.zoom)
+        }
+    }
+}
+
+priv fn text_row(mut p: Page, r: Ruler, b: marrow.doc.Block, above: Option<view marrow.doc.Block>, spans: Vec<marrow.doc.Span>, t: Type, s: Setup, gap: f32, pics: Map<str, Picture>, rule: bool) needs { ui.WindowHost } {
+    let z = s.zoom
+    let x = b.indent * z
+    let f = new_flow(Row { h: 0.0 }, x, s.width - x, gap)
+    flow(mut f, r, spans, t, pics, mut p.images)
+    let row = move f.row
+    row.h = std.f32.max(f.y, gap + t.line)
+    row.heading = b.kind is .Heading { .. }
+    if rule {
+        row.h += 9.0 * z
+        row.fills.push(Fill { at: ui.Rect.new(x, row.h - 1.0, s.width - x, 1.0), ink: .Line })
+    }
+    put_marker(mut row, r, b.marker, x, gap, z)
+    put_bars(mut row, b, above, gap, z)
+    push_row(mut p, move row)
+}
+
+pub fn layout(d: marrow.doc.Doc, r: Ruler, s: Setup, pics: Map<str, Picture>) -> Page needs { ui.WindowHost } {
+    let p = Page { width: s.width }
+    let z = s.zoom
+    let body = Type { size: BODY_PT * z, line: BODY_PT * z * 1.6 }
+    for i in 0..d.blocks.len() {
+        let b: view marrow.doc.Block = d.blocks[i]
+        let above: Option<view marrow.doc.Block> = if i > 0 { d.blocks.get_view(i - 1) } else { .None }
+        let gap = gap_above(b, above) * z
+        match b.kind {
+            .Heading { level, spans, slug } => {
+                p.anchors.insert(slug.clone(), p.rows.len())
+                text_row(mut p, r, b, above, spans, heading_type(level, z), s, gap, pics, level <= 2)
+            }
+            .Para { spans } => text_row(mut p, r, b, above, spans, body, s, gap, pics, false)
+            .AlertTitle { tone } => {
+                let spans: Vec<marrow.doc.Span> = [.Text { text: tone.title(), look: marrow.doc.Look { bold: true } }]
+                text_row(mut p, r, b, above, spans, Type { ink: .Quote { tone }, ..body }, s, gap, pics, false)
+            }
+            .Code { lang, text } => code_rows(mut p, r, b, above, i, lang, text.clone(), s, gap)
+            .Mermaid { text } => diagram_rows(mut p, r, b, above, i, text.clone(), s, gap)
+            .Table { aligns, cells } => table_rows(mut p, r, b, above, aligns, cells, s, gap, pics)
+            .Rule => {
+                let row = Row { h: gap + 9.0 * z }
+                row.fills.push(Fill { at: ui.Rect.new(b.indent * z, gap, s.width - b.indent * z, 2.0), ink: .Line })
+                put_bars(mut row, b, above, gap, z)
+                push_row(mut p, move row)
+            }
+        }
+    }
+    p
+}

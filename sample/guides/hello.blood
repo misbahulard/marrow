@@ -1,0 +1,5 @@
+/// Says hello.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let name = "Marrow"
+    std.sys.Stdio.write_out("hello from $name\n")?
+}

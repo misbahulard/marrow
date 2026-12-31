@@ -1,0 +1,217 @@
+/// Draws laid-out rows and diagrams.
+namespace marrow.app
+
+priv fn shifted(r: ui.Rect, dx: f32, dy: f32) -> ui.Rect { ui.Rect.new(r.x + dx, r.y + dy, r.w, r.h) }
+
+priv fn paint_fill(mut v: ui.View<Msg>, f: marrow.page.Fill, x: f32, p: Palette) {
+    let ink = p.ink(f.ink)
+    let _ = v.paint_rect(ui.PaintRect {
+        at: shifted(f.at, x, 0.0)
+        fill: if f.hollow { ui.Color.clear() } else { ink }
+        radius: f.radius
+        border_w: if f.hollow { 1.25 } else { 0.0 }
+        border_color: ink
+    })
+}
+
+priv fn spoken(row: view marrow.page.Row) -> str {
+    if !row.say.is_empty() { return row.say.clone() }
+    let out = ""
+    let y: f32 = -1.0
+    for r in row.runs {
+        if !out.is_empty() && r.at.y > y + 4.0 { out.push(" ") }
+        y = r.at.y
+        out.push(r.text)
+    }
+    out
+}
+
+/// The first match in row `ix` or below.
+priv fn first_found(s: State, ix: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = s.found.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.found[mid].row < ix { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn paint_found(mut v: ui.View<Msg>, at: ui.Rect, now: bool, p: Palette) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at, fill: p.found, radius: 3.0
+        border_w: if now { 1.5 } else { 0.0 }
+        border_color: p.found_now
+    })
+}
+
+/// Marks behind the matches in a row's text.
+priv fn mark_text(mut v: ui.View<Msg>, s: State, ix: u64, x: f32, p: Palette) {
+    let row: view marrow.page.Row = s.page.rows[ix]
+    for i in first_found(s, ix)..s.found.len() {
+        let f = s.found[i]
+        if f.row != ix { break }
+        if f.figure { continue }
+        for k in f.run..=f.last {
+            let run: view marrow.page.Run = row.runs[k]
+            let from = if k == f.run { f.from } else { 0 }
+            let to = if k == f.last { f.to } else { run.text.len() }
+            if from >= to { continue }
+            let font = ui.Font.sized(run.size, run.face)
+            let left = if from == 0 { 0.0 } else { v.measure_text(run.text[0..from].clone(), font) }
+            let right = if to == run.text.len() { run.at.w } else { v.measure_text(run.text[0..to].clone(), font) }
+            paint_found(mut v, ui.Rect.new(x + run.at.x + left - 1.0, run.at.y - 1.0, right - left + 2.0, run.at.h + 2.0), i == s.found_at, p)
+        }
+    }
+}
+
+/// Marks behind the matching labels of a row's diagram, drawn at `k` times its size.
+priv fn mark_figure(mut v: ui.View<Msg>, s: State, ix: u64, sc: view mermaid.Scene, k: f32, p: Palette) {
+    v.stack("marks", ui.Box.fixed(sc.width * k, sc.height * k)) { mut v =>
+        for i in first_found(s, ix)..s.found.len() {
+            let f = s.found[i]
+            if f.row != ix { break }
+            if !f.figure { continue }
+            let l: view mermaid.Label = sc.labels[f.run]
+            paint_found(mut v, ui.Rect.new((l.x - 2.0) * k, l.y * k, (l.w + 4.0) * k, l.h * k), i == s.found_at, p)
+        }
+    }
+}
+
+/// One row of the page, its text column starting at `x`.
+fn draw_row(mut v: ui.View<Msg>, s: State, ix: u64, x: f32, p: Palette) {
+    let row: view marrow.page.Row = s.page.rows[ix]
+    v.stack_ix(ix, ui.Box { h: ui.Sizing.Fixed { pt: row.h } }) { mut v =>
+        for f in row.fills { paint_fill(mut v, f, x, p) }
+        mark_text(mut v, s, ix, x, p)
+        for r in row.runs {
+            let _ = v.paint_text(r.text, ui.PaintText { at: shifted(r.at, x, 0.0), color: p.ink(r.ink), font: ui.Font.sized(r.size, r.face) })
+        }
+        for i in 0..row.pics.len() {
+            let pic = row.pics[i]
+            if s.pics.lookup(s.page.images[pic.image]) is .Some(got) {
+                if got is .Ready { id, .. } {
+                    v.stack_at("pic", i, ui.Box { w: .Hug, pad: ui.Insets { left: x + pic.at.x, top: pic.at.y } }) { mut v =>
+                        v.image("i", ui.Size.new(pic.at.w, pic.at.h), id)
+                    }
+                }
+            }
+        }
+        if row.figure is .Some(f) {
+            v.stack("figure", ui.Box { w: .Hug, pad: ui.Insets { left: x + f.x, top: f.y } }) { mut v =>
+                draw_scene(mut v, s, ix, f.scene, f.scale, p)
+                let look = v.style(ui.Style { radius: 8.0, hover_bg: .Some(p.accent.with_alpha(0.05)) })
+                v.rect("open", ui.Box { style: look, w: ui.Sizing.Fixed { pt: f.scene.width * f.scale }, h: ui.Sizing.Fixed { pt: f.scene.height * f.scale } })
+                v.on_click(.Figure(ix))
+                v.describe_click_label("Enlarge diagram")
+            }
+        }
+        for i in 0..row.hots.len() {
+            let hot = row.hots[i]
+            v.stack_at("hot", i, ui.Box { w: .Hug, pad: ui.Insets { left: x + hot.at.x, top: hot.at.y } }) { mut v =>
+                let look = v.style(ui.Style { radius: 3.0, hover_bg: .Some(p.accent.with_alpha(0.12)) })
+                v.rect("a", ui.Box { style: look, w: ui.Sizing.Fixed { pt: hot.at.w }, h: ui.Sizing.Fixed { pt: hot.at.h } })
+                v.on_click(.Link(hot.link))
+                v.describe_click_label("Open link")
+            }
+        }
+        if row.copies is .Some(block) {
+            let done = s.copied == .Some(block)
+            v.stack("copy", ui.Box { w: .Hug, pad: ui.Insets { left: x + s.page.width - 36.0, top: row.fills[0].at.y + 6.0 } }) { mut v =>
+                icon_button(mut v, "b", if done { "checkmark" } else { "doc.on.doc" }, "Copy", 12.0, .Copy(block), p)
+            }
+        }
+    }
+    v.describe_label(spoken(row))
+    if row.heading { v.describe_heading() }
+}
+
+// Strokes in one canvas; the engine drops any beyond 256.
+const STROKES: u64 = 200
+
+priv fn pt(p: mermaid.Pt, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x * k, p.y * k) }
+
+/// Row `ix`'s diagram at `k` times its laid-out size. Layers are sibling groups: within one group every fill
+/// is painted before any line, so an edge would run through its own label.
+fn draw_scene(mut v: ui.View<Msg>, s: State, ix: u64, sc: view mermaid.Scene, k: f32, p: Palette) {
+    let size = ui.Size.new(sc.width * k, sc.height * k)
+    let whole = ui.Box.fixed(size.w, size.h)
+    for layer in 0..4 {
+        let level = layer.to_u8()
+        v.stack_at("fills", layer, whole) { mut v =>
+            for f in sc.fills {
+                if f is .Rect { x, y, w, h, radius, color, layer: at, .. } {
+                    if at == level {
+                        let r = std.f32.min(radius, std.f32.min(w, h) * 0.5)
+                        let ink = ui.Color { r: color.r, g: color.g, b: color.b, a: color.a }
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x * k, y * k, w * k, h * k), fill: ink, radius: r * k })
+                    }
+                }
+            }
+            let tris: Vec<ui.engine.TriInst> = []
+            for f in sc.fills {
+                if f is .Tris { from, len, color, layer: at } {
+                    if at == level {
+                        let ink = ui.Color { r: color.r, g: color.g, b: color.b, a: color.a }
+                        for i in from..(from + len) {
+                            let t = sc.tris[i.to_u64()]
+                            tris.push(ui.engine.tri_solid(t.a.x * k, t.a.y * k, t.b.x * k, t.b.y * k, t.c.x * k, t.c.y * k, ink, 1.0, ui.engine.NO_CLIP, t.sharp_bits))
+                        }
+                    }
+                }
+            }
+            if !tris.is_empty() { v.tris(tris) }
+        }
+        let mine: Vec<u64> = []
+        for i in 0..sc.strokes.len() { if sc.strokes[i].layer == level { mine.push(i) } }
+        let from: u64 = 0
+        while from < mine.len() {
+            let to = std.num.min(from + STROKES, mine.len())
+            v.stack_at("lines", layer * 1000 + from / STROKES, whole) { mut v =>
+                v.canvas_static("c", size) { mut c =>
+                    for i in from..to { draw_stroke(mut c, sc.strokes[mine[i]], k) }
+                }
+                v.decorative()
+            }
+            from = to
+        }
+    }
+    mark_figure(mut v, s, ix, sc, k, p)
+    v.stack("labels", whole) { mut v =>
+        for l in sc.labels {
+            let face = if l.font.mono { ui.FACE_MONO }
+                else if l.font.weight >= 600 { ui.FACE_SEMIBOLD }
+                else if l.font.italic { marrow.page.FACE_ITALIC }
+                else { ui.FACE_REGULAR }
+            let align = match l.align {
+                .Left => ui.TextAlign.Left
+                .Center => ui.TextAlign.Center
+                .Right => ui.TextAlign.Right
+            }
+            // The font's own line is shorter than the label box: split the difference.
+            let line = l.font.size_pt * 1.2
+            // Room to spare on the open sides, so a label is never cut short.
+            let slack: (f32, f32) = match l.align { .Left => (0.0, 40.0), .Center => (20.0, 20.0), .Right => (40.0, 0.0) }
+            let _ = v.paint_text(l.text, ui.PaintText {
+                at: ui.Rect.new((l.x - slack.0) * k, (l.y + (l.h - line) * 0.5) * k, (l.w + slack.0 + slack.1) * k, line * k)
+                color: ui.Color { r: l.color.r, g: l.color.g, b: l.color.b, a: l.color.a }
+                font: ui.Font.aligned(l.font.size_pt * k, face, align)
+            })
+        }
+    }
+}
+
+priv fn draw_stroke(mut c: ui.canvas.Ctx, st: mermaid.Stroke, k: f32) {
+    let pen = ui.canvas.StrokeStyle {
+        width: st.width * k
+        ink: ui.Color { r: st.color.r, g: st.color.g, b: st.color.b, a: st.color.a }
+        dash_period: st.dash_period * k
+        dash_duty: st.dash_duty
+        caps: (if st.round_cap { ui.CAP_ROUND } else { 0 }) | (if st.dash_period > 0.0 { ui.CAP_DASH } else { 0 })
+    }
+    match st.kind {
+        .Line => c.line(pt(st.p0, k), pt(st.p1, k), pen)
+        .QuadBezier => c.quad_bezier(pt(st.p0, k), pt(st.ctrl, k), pt(st.p1, k), pen)
+        .Arc => c.arc(pt(st.p0, k), st.p1.x * k, st.ctrl.x, st.ctrl.y, pen)
+    }
+}

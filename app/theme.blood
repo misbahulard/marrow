@@ -1,0 +1,97 @@
+/// Colours of the window and of the page, light and dark.
+namespace marrow.app
+
+/// Blood red, for the badge and the main button. `Palette.accent` is the shade that reads as text.
+const BLOOD: u32 = 0x9E1120
+const BLOOD_LIT: u32 = 0xB51A2B
+
+@derive(Copy)
+pub struct Palette {
+    pub dark: bool
+    pub bg: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub line: ui.Color
+    pub accent: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    pub select: ui.Color
+    pub code: ui.Color
+    pub chip: ui.Color
+    pub head: ui.Color
+    pub alarm: ui.Color
+    /// Behind words the reader searched for.
+    pub found: ui.Color
+    /// Around the match the reader is at.
+    pub found_now: ui.Color
+}
+
+priv fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+priv fn veil(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+pub fn Palette.of(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            dark
+            bg: hex(0x1B1C1F), text: hex(0xE4E6EA), muted: hex(0x969BA5), line: hex(0x35373D)
+            accent: hex(0xF0555A), hover: veil(0xFFFFFF, 0.07), press: veil(0xFFFFFF, 0.13), select: veil(0xC21F30, 0.42)
+            code: hex(0x24262B), chip: hex(0x2E3036), head: hex(0x24262B), alarm: hex(0xFF8A80)
+            found: veil(0xFFC53D, 0.10), found_now: hex(0xFFC53D)
+        }
+    } else {
+        Palette {
+            dark
+            bg: hex(0xFFFFFF), text: hex(0x1F2328), muted: hex(0x636A74), line: hex(0xDADEE4)
+            accent: hex(0x9E1120), hover: veil(0x000000, 0.055), press: veil(0x000000, 0.1), select: veil(0x9E1120, 0.16)
+            code: hex(0xF5F6F8), chip: hex(0xECEEF1), head: hex(0xF5F6F8), alarm: hex(0xB3261E)
+            found: veil(0xFFC400, 0.38), found_now: hex(0xB86E00)
+        }
+    }
+}
+
+/// Notes stay blue: red would read as a caution.
+priv fn note(p: Palette) -> ui.Color { hex(if p.dark { 0x4C9DFF } else { 0x0B69D9 }) }
+
+priv fn quote(p: Palette, t: marrow.doc.Tone) -> ui.Color {
+    match t {
+        .Plain => p.line
+        .Note => note(p)
+        .Tip => hex(if p.dark { 0x3FB950 } else { 0x1A7F37 })
+        .Important => hex(if p.dark { 0xAB7DF8 } else { 0x8250DF })
+        .Warning => hex(if p.dark { 0xD29922 } else { 0x9A6700 })
+        .Caution => hex(if p.dark { 0xF85149 } else { 0xCF222E })
+    }
+}
+
+priv fn tone(p: Palette, t: syntax.Tone) -> ui.Color {
+    match t {
+        .Keyword => hex(if p.dark { 0xFF7B9C } else { 0xB5207A })
+        .StringLit => hex(if p.dark { 0xA5D6A7 } else { 0x1B7A3D })
+        .Comment => p.muted
+        .Number | .Constant => hex(if p.dark { 0xE5B567 } else { 0x9A5B00 })
+        .Type => hex(if p.dark { 0x6FD3E3 } else { 0x0B7285 })
+        .Function => hex(if p.dark { 0x82AAFF } else { 0x2456C7 })
+        .Property | .Parameter => hex(if p.dark { 0xD0B8F5 } else { 0x6B3FB0 })
+        .Addition => hex(if p.dark { 0x56D364 } else { 0x1A7F37 })
+        .Deletion => hex(if p.dark { 0xFF7B72 } else { 0xCF222E })
+        .Info => note(p)
+        _ => p.text
+    }
+}
+
+pub fn Palette.ink(p: Palette, ink: marrow.page.Ink) -> ui.Color {
+    match ink {
+        .Text => p.text
+        .Muted => p.muted
+        .Link => p.accent
+        .Syntax { tone: t } => tone(p, t)
+        .Quote { tone: t } => quote(p, t)
+        .CodeFill => p.code
+        .ChipFill => p.chip
+        .HeadFill => p.head
+        .Line => p.line
+        .Check => hex(if p.dark { 0xC21F30 } else { BLOOD })
+        .OnCheck => ui.Color.from_rgb(0xFFFFFF, 1.0)
+        .Alarm => p.alarm
+    }
+}

@@ -1,0 +1,128 @@
+/// Text measurement for layout: the window's CoreText host when there is one, fixed ratios when not.
+namespace marrow.page
+
+pub const FACE_ITALIC: u8 = 16
+pub const FACE_BOLD_ITALIC: u8 = 17
+priv const FACES: u64 = 18
+
+pub struct Ruler {
+    /// `ui.Window.host_handle`, or zero in tests.
+    host: u64
+    /// Ascent and descent of each face at one point.
+    ascent: Vec<f32>
+    descent: Vec<f32>
+    /// Advances of ASCII at one point, for Mermaid, whose measurer cannot call the host.
+    regular: Vec<f32>
+    strong: Vec<f32>
+}
+
+/// Near the size labels are drawn at: the system font spaces letters wider at small sizes.
+priv const PROBE_PT: f32 = 13.0
+
+priv fn advances(host: u64, face: u8) -> Vec<f32> needs { ui.WindowHost } {
+    let out: Vec<f32> = Vec.with_capacity(128)
+    for c in 0..128 {
+        let s = std.bytes.Bytes.new()
+        s.push_byte(if c < 32 || c == 127 { ' ' } else { c.to_u8() })
+        let w = ui.WindowHost.measure_text(host, s.view_of(), PROBE_PT, face.to_u64(), "")
+        out.push(if w > 0.0 { w / PROBE_PT } else { 0.55 })
+    }
+    out
+}
+
+pub fn Ruler.open(host: u64) -> Ruler needs { ui.WindowHost } {
+    if host == 0 { return Ruler.fixed() }
+    let ascent: Vec<f32> = []
+    let descent: Vec<f32> = []
+    for face in 0..FACES {
+        let m: [f32; 4] = [0.0; 4]
+        let got = ui.WindowHost.font_metrics(host, PROBE_PT, face, mut m)
+        ascent.push(if got == 0 { 0.95 } else { m[0] / PROBE_PT })
+        descent.push(if got == 0 { 0.24 } else { m[1] / PROBE_PT })
+    }
+    Ruler {
+        host
+        ascent: move ascent
+        descent: move descent
+        regular: advances(host, ui.FACE_REGULAR)
+        strong: advances(host, ui.FACE_SEMIBOLD)
+    }
+}
+
+/// Every character 0.55 of the size wide: deterministic layout for tests.
+pub fn Ruler.fixed() -> Ruler {
+    Ruler {
+        host: 0
+        ascent: Vec.filled(FACES, 0.95)
+        descent: Vec.filled(FACES, 0.24)
+        regular: Vec.filled(128, 0.55)
+        strong: Vec.filled(128, 0.55)
+    }
+}
+
+pub fn Ruler.width(r: Ruler, text: str, face: u8, size: f32) -> f32 needs { ui.WindowHost } {
+    if text.is_empty() { return 0.0 }
+    if r.host == 0 { return text.str_width().to_f32() * size * 0.55 }
+    ui.WindowHost.measure_text(r.host, text, size, face.to_u64(), "")
+}
+
+pub fn Ruler.up(r: Ruler, face: u8, size: f32) -> f32 { r.ascent[face.to_u64()] * size }
+pub fn Ruler.down(r: Ruler, face: u8, size: f32) -> f32 { r.descent[face.to_u64()] * size }
+
+/// Mermaid's measurer over the ASCII advances.
+pub struct Advances {
+    regular: Vec<f32>
+    strong: Vec<f32>
+}
+
+pub fn Ruler.advances(r: Ruler) -> Advances {
+    Advances { regular: r.regular.clone(), strong: r.strong.clone() }
+}
+
+const LABEL_LINE: f32 = 1.35
+
+priv fn label_width(m: Advances, text: str, font: mermaid.FontSpec) -> f32 {
+    let w: f32 = 0.0
+    for ch in text.chars() {
+        let c: u32 = ch
+        w += if c >= 0x2E80 {
+            1.0
+        } else if c >= 128 {
+            0.62
+        } else if font.weight >= 600 {
+            m.strong[c.to_u64()]
+        } else {
+            m.regular[c.to_u64()]
+        }
+    }
+    // A hair of slack, so a label never touches its box.
+    w * font.size_pt * 1.02
+}
+
+impl mermaid.TextMeasure for Advances {
+    fn measure_line(m: Self, text: str, font: mermaid.FontSpec) -> mermaid.TextBox {
+        mermaid.TextBox { w: label_width(m, text, font), h: font.size_pt * LABEL_LINE, wrapped: false }
+    }
+
+    fn measure_wrap(m: Self, text: str, font: mermaid.FontSpec, max_w: f32) -> mermaid.TextBox {
+        let space = label_width(m, " ", font)
+        let best: f32 = 0.0
+        let lines: u64 = 0
+        for para in text.split("\n") {
+            lines += 1
+            let cur: f32 = 0.0
+            for word in para.split(" ") {
+                let w = label_width(m, word, font)
+                if max_w > 0.0 && cur > 0.0 && cur + space + w > max_w {
+                    best = std.f32.max(best, cur)
+                    lines += 1
+                    cur = w
+                } else {
+                    cur = if cur > 0.0 { cur + space + w } else { w }
+                }
+            }
+            best = std.f32.max(best, cur)
+        }
+        mermaid.TextBox { w: best, h: lines.to_f32() * font.size_pt * LABEL_LINE, wrapped: lines > 1 }
+    }
+}

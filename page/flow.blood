@@ -1,0 +1,273 @@
+/// Breaks inline spans into lines of runs that share a baseline.
+namespace marrow.page
+
+priv struct Piece {
+    text: str
+    look: marrow.doc.Look
+    w: f32
+}
+
+/// How a paragraph's plain text is set.
+@derive(Copy)
+priv struct Type {
+    size: f32
+    line: f32
+    bold: bool = false
+    ink: Ink = .Text
+}
+
+priv struct Line {
+    runs: Vec<Run> = []
+    /// Look of each run, to join neighbours.
+    looks: Vec<marrow.doc.Look> = []
+    pics: Vec<Pic> = []
+    links: Vec<u32> = []
+    x: f32 = 0.0
+    /// Tallest picture.
+    tall: f32 = 0.0
+}
+
+/// Lines set below each other from `y`, inside `x .. x + w`.
+priv struct Flow {
+    row: Row
+    line: Line = Line {}
+    x: f32
+    w: f32
+    y: f32
+    /// Width of the widest line, to align table cells and size columns.
+    widest: f32 = 0.0
+    align: marrow.doc.CellAlign = .Left
+    space: f32 = 0.0
+    /// What separates the next run from the one before.
+    join: Join = .Apart
+}
+
+priv fn face_of(look: marrow.doc.Look, bold: bool) -> u8 {
+    if look.code { return ui.FACE_MONO }
+    let b = look.bold || bold
+    if look.italic { return if b { FACE_BOLD_ITALIC } else { FACE_ITALIC } }
+    if b { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+}
+
+priv fn size_of(look: marrow.doc.Look, t: Type) -> f32 { if look.code { t.size * 0.88 } else { t.size } }
+
+priv fn ink_of(look: marrow.doc.Look, t: Type) -> Ink { if look.link > 0 { .Link } else { t.ink } }
+
+priv fn finish_line(mut f: Flow, r: Ruler, t: Type) {
+    let line = std.mem.replace(mut f.line, Line {})
+    f.space = 0.0
+    let up = r.up(ui.FACE_REGULAR, t.size)
+    let down = r.down(ui.FACE_REGULAR, t.size)
+    let text_h = std.f32.max(t.line, up + down)
+    let h = std.f32.max(text_h, line.tall + 4.0)
+    // Pictures stand on the baseline when they share a line with words.
+    let base = f.y + (if line.tall + 4.0 > text_h { h - down - 2.0 } else { (text_h - up - down) * 0.5 + up })
+    let shift = match f.align {
+        .Left => 0.0
+        .Center => std.f32.max(0.0, (f.w - line.x) * 0.5)
+        .Right => std.f32.max(0.0, f.w - line.x)
+    }
+    let dx = f.x + shift
+    f.widest = std.f32.max(f.widest, line.x)
+    for i in 0..line.runs.len() {
+        let run = line.runs[i].clone()
+        let look = line.looks[i]
+        let rise = r.up(run.face, run.size)
+        let fall = r.down(run.face, run.size)
+        run.at = ui.Rect.new(run.at.x + dx, base - rise, run.at.w, rise + fall)
+        if look.code {
+            f.row.fills.push(Fill { at: ui.Rect.new(run.at.x - CHIP_PAD, base - rise - 2.0, run.at.w + CHIP_PAD * 2.0, rise + fall + 4.0), ink: .ChipFill, radius: 5.0 })
+        }
+        if look.strike {
+            f.row.fills.push(Fill { at: ui.Rect.new(run.at.x, base - run.size * 0.28, run.at.w, 1.0), ink: run.ink })
+        }
+        if look.link > 0 {
+            f.row.fills.push(Fill { at: ui.Rect.new(run.at.x, base + 2.0, run.at.w, 1.0), ink: .Link })
+            f.row.hots.push(Hot { at: run.at, link: look.link })
+        }
+        f.row.say.push(run.text)
+        f.row.say.push(" ")
+        f.row.runs.push(move run)
+    }
+    for i in 0..line.pics.len() {
+        let pic = line.pics[i]
+        pic.at = ui.Rect.new(pic.at.x + dx, base - pic.at.h, pic.at.w, pic.at.h)
+        f.row.pics.push(pic)
+        if line.links[i] > 0 { f.row.hots.push(Hot { at: pic.at, link: line.links[i] }) }
+    }
+    f.y += h
+}
+
+const CHIP_PAD: f32 = 4.0
+
+/// Puts `p` at the end of the line, joining the run before it when they look the same.
+priv fn put(mut f: Flow, move p: Piece, gap: f32, t: Type) {
+    let n = f.line.runs.len()
+    let end = f.line.x + gap + p.w
+    if n > 0 && f.line.looks[n - 1] == p.look && f.line.pics.is_empty() {
+        if gap > 0.0 { f.line.runs[n - 1].text.push(" ") }
+        f.line.runs[n - 1].text.push(p.text)
+        f.line.runs[n - 1].at.w = end - f.line.runs[n - 1].at.x
+    } else {
+        // A code chip's fill reaches past its text on both sides.
+        let was = n > 0 && f.line.looks[n - 1].code
+        let pad = (if was != p.look.code && n > 0 { CHIP_PAD } else { 0.0 }) + (if n == 0 && p.look.code { CHIP_PAD } else { 0.0 })
+        end += pad
+        f.line.runs.push(Run {
+            at: ui.Rect.new(f.line.x + gap + pad, 0.0, p.w, 0.0)
+            text: p.text.clone()
+            face: face_of(p.look, t.bold)
+            size: size_of(p.look, t)
+            ink: ink_of(p.look, t)
+            join: f.join
+        })
+        f.line.looks.push(p.look)
+    }
+    f.join = .Same
+    f.line.x = end
+}
+
+priv fn line_empty(l: Line) -> bool { l.runs.is_empty() && l.pics.is_empty() }
+
+/// Splits a word wider than the line between characters.
+priv fn put_long(mut f: Flow, r: Ruler, p: Piece, t: Type) needs { ui.WindowHost } {
+    let face = face_of(p.look, t.bold)
+    let size = size_of(p.look, t)
+    let from: u64 = 0
+    while from < p.text.len() {
+        let room = std.f32.max(f.w - f.line.x, size)
+        // Guess from the average width, then back off until it fits.
+        let guess = (room / p.w * p.text.len().to_f32() * 1.2).to_u64() + 1
+        let to = p.text.floor_char_boundary(std.num.min(p.text.len(), from + guess))
+        let w = r.width(p.text[from..to].clone(), face, size)
+        while w > room && to > from + 1 {
+            let less = p.text.floor_char_boundary(from + (to - from) * 9 / 10)
+            if less <= from { break }
+            to = less
+            w = r.width(p.text[from..to].clone(), face, size)
+        }
+        if to <= from {
+            to = from + 1
+            while to < p.text.len() && !p.text.is_char_boundary(to) { to += 1 }
+        }
+        put(mut f, Piece { text: p.text[from..to].clone(), look: p.look, w }, 0.0, t)
+        from = to
+        if from < p.text.len() { finish_line(mut f, r, t) }
+    }
+}
+
+/// Places one unbreakable word, which may change look half way through.
+priv fn put_word(mut f: Flow, r: Ruler, mut word: Vec<Piece>, t: Type) needs { ui.WindowHost } {
+    if word.is_empty() { return }
+    let w: f32 = 0.0
+    for p in word { w += p.w }
+    let gap = if line_empty(f.line) { 0.0 } else { f.space }
+    if !line_empty(f.line) && f.line.x + gap + w > f.w + 0.5 {
+        finish_line(mut f, r, t)
+        gap = 0.0
+    }
+    f.space = 0.0
+    let pieces = std.mem.replace(mut word, [])
+    for p in move pieces {
+        if f.line.x + gap + p.w > f.w + 0.5 {
+            put_long(mut f, r, p, t)
+        } else {
+            put(mut f, move p, gap, t)
+        }
+        gap = 0.0
+    }
+}
+
+priv fn is_wide(c: u32) -> bool { c >= 0x2E80 && c < 0xFE00 }
+
+priv fn put_picture(mut f: Flow, r: Ruler, w0: f32, h0: f32, image: u64, link: u32, t: Type) {
+    let scale = if w0 > f.w { f.w / w0 } else { 1.0 }
+    let w = w0 * scale
+    let h = h0 * scale
+    let gap = if line_empty(f.line) { 0.0 } else { std.f32.max(f.space, 4.0) }
+    if !line_empty(f.line) && f.line.x + gap + w > f.w {
+        finish_line(mut f, r, t)
+        gap = 0.0
+    }
+    f.line.pics.push(Pic { at: ui.Rect.new(f.line.x + gap, 0.0, w, h), image })
+    f.line.links.push(link)
+    f.line.x += gap + w
+    f.line.tall = std.f32.max(f.line.tall, h)
+    f.space = 0.0
+}
+
+/// Index of `src` in `images`, adding it once.
+priv fn image_index(mut images: Vec<str>, src: str) -> u64 {
+    for i in 0..images.len() { if images[i] == src { return i } }
+    images.push(src.clone())
+    images.len() - 1
+}
+
+/// Flows `spans` into `f`, ending with a finished line.
+priv fn flow(mut f: Flow, r: Ruler, spans: Vec<marrow.doc.Span>, t: Type, pics: Map<str, Picture>, mut images: Vec<str>) needs { ui.WindowHost } {
+    let word: Vec<Piece> = []
+    for s in spans {
+        match s {
+            .Break => {
+                put_word(mut f, r, mut word, t)
+                finish_line(mut f, r, t)
+                f.join = .Apart
+            }
+            .Image { src, alt, link, width } => {
+                put_word(mut f, r, mut word, t)
+                let ix = image_index(mut images, src)
+                match pics.get_cloned(src) ?? Picture.Missing {
+                    .Ready { w, h, .. } => {
+                        let k = if width > 0.0 && w > 0.0 { width / w } else { 1.0 }
+                        put_picture(mut f, r, w * k, h * k, ix, link, t)
+                    }
+                    .Missing => {
+                        // Say what should be here instead of leaving a hole.
+                        let name = if alt.is_empty() { src.clone() } else { alt.clone() }
+                        let label = "[image: $name]"
+                        let look = marrow.doc.Look { italic: true, link }
+                        let muted = Type { ink: .Muted, ..t }
+                        word.push(Piece { w: r.width(label, face_of(look, t.bold), t.size), text: move label, look })
+                        put_word(mut f, r, mut word, muted)
+                    }
+                }
+            }
+            .Text { text, look } => {
+                let face = face_of(look, t.bold)
+                let size = size_of(look, t)
+                let from: u64 = 0
+                let i: u64 = 0
+                while i < text.len() {
+                    let d = std.text.decode_char(text, i)
+                    let c: u32 = d.c
+                    let next = i + d.len
+                    let blank = c == ' ' || c == '\n' || c == '\t'
+                    if blank || is_wide(c) {
+                        if i > from {
+                            let part = text[from..i].clone()
+                            word.push(Piece { w: r.width(part, face, size), text: move part, look })
+                        }
+                        if blank {
+                            put_word(mut f, r, mut word, t)
+                            f.space = r.width(" ", face, size)
+                            if f.join is .Same { f.join = .Space }
+                        } else {
+                            put_word(mut f, r, mut word, t)
+                            let part = text[i..next].clone()
+                            word.push(Piece { w: r.width(part, face, size), text: move part, look })
+                            put_word(mut f, r, mut word, t)
+                        }
+                        from = next
+                    }
+                    i = next
+                }
+                if from < text.len() {
+                    let part = text[from..text.len()].clone()
+                    word.push(Piece { w: r.width(part, face, size), text: move part, look })
+                }
+            }
+        }
+    }
+    put_word(mut f, r, mut word, t)
+    if !line_empty(f.line) { finish_line(mut f, r, t) }
+}

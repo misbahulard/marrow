@@ -1,0 +1,73 @@
+namespace marrow.diagram
+
+priv fn draw(src: str) -> mermaid.Scene fails { mermaid.Error } {
+    scene(src, mermaid.Style.dark(), mermaid.HeadlessMeasure {})?
+}
+
+priv fn says(s: mermaid.Scene, text: str) -> bool {
+    for l in s.labels { if l.text == text { return true } }
+    false
+}
+
+test "kind skips front matter and comments" {
+    assert kind("---\ntitle: x\n---\n%% note\n  erDiagram\n") == "erDiagram"
+    assert kind("gantt") == "gantt"
+    assert kind("") == ""
+}
+
+test "entity relationships keep names, columns, cardinality and labels" {
+    let s = draw("erDiagram\n  CUSTOMER ||--o{ LINE-ITEM : places\n  CUSTOMER {\n    string name PK \"full name\"\n    varchar(20) code\n  }\n  \"Big Box\" }|..|| CUSTOMER : \"sits in\"")?
+    assert s.nodes.len() == 3
+    assert s.edges.len() == 2
+    assert says(s, "LINE-ITEM")
+    assert says(s, "Big Box")
+    assert says(s, "string name PK")
+    assert says(s, "varchar(20) code")
+    assert says(s, "0..*")
+    assert says(s, "places")
+}
+
+test "mind maps join each node to its parent" {
+    let s = draw("mindmap\n  root((Plan))\n    Read\n      Books\n    Write[Notes \"now\"]\n    ::icon(fa fa-x)\n")?
+    assert s.nodes.len() == 4
+    assert s.edges.len() == 3
+    assert says(s, "Plan")
+}
+
+test "timelines list every event" {
+    let s = draw("timeline\n  title History\n  section Early\n  2002 : LinkedIn\n  2004 : Facebook : Google\n       : Flickr")?
+    for t in ["History", "Early", "2002", "Facebook", "Google", "Flickr"] { assert says(s, t) }
+    assert s.height > 0.0
+}
+
+test "dates round trip" {
+    assert days(1970, 1, 1) == 0
+    assert days(2024, 2, 29) == 19782
+    assert civil(19782) == (2024, 2, 29)
+    assert read_date("2024-02-29", "YYYY-MM-DD") == .Some(19782.0)
+    assert read_date("soon", "YYYY-MM-DD") is .None
+}
+
+test "gantt tasks follow each other, by id and by order" {
+    let all: Vec<Task> = []
+    all.push(read_task(all, "A", "done, a1, 2024-01-01, 10d", "YYYY-MM-DD", false, 1)?)
+    all.push(read_task(all, "B", "after a1, 5d", "YYYY-MM-DD", false, 2)?)
+    all.push(read_task(all, "C", "2w", "YYYY-MM-DD", false, 3)?)
+    assert all[0].tags.done
+    assert all[1].from == all[0].to
+    assert all[2].to - all[2].from == 14.0
+    // Friday plus two working days ends on Tuesday morning.
+    assert work(19727.0, 2.0, true) == 19731.0
+}
+
+test "gantt draws rows and explains a bad date" {
+    let s = draw("gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section Build\n  Parser :done, a1, 2024-01-01, 10d\n  Layout :crit, after a1, 5d\n  Ship :milestone, 2024-01-20, 0d")?
+    for t in ["Plan", "Build", "Parser", "Ship"] { assert says(s, t) }
+    let e = (try draw("gantt\n  X :a1, never, 3d")).err()
+    assert e is .Some(.Syntax { line: 2, .. })
+}
+
+test "other kinds still go to the package" {
+    assert draw("flowchart LR\n A-->B")?.nodes.len() == 2
+    assert (try draw("sankey-beta\n a,b,1")).err() is .Some(.UnsupportedDiagram { .. })
+}

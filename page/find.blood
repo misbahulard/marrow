@@ -1,0 +1,64 @@
+/// Finds words in a laid-out page.
+namespace marrow.page
+
+/// One match in a row: from byte `from` of run `run` to byte `to` of run `last`.
+/// With `figure` set, `run` is instead a label of the row's diagram, matched as a whole.
+@derive(Copy, Eq, Show)
+pub struct Found {
+    pub row: u64
+    pub run: u64
+    pub from: u64 = 0
+    pub last: u64
+    pub to: u64 = 0
+    pub figure: bool = false
+}
+
+/// Every place `text` shows on the page, top to bottom, ignoring ASCII case; at most `limit`.
+pub fn Page.find(p: Page, text: str, limit: u64) -> Vec<Found> {
+    let out: Vec<Found> = []
+    if text.is_empty() { return out }
+    for row in 0..p.rows.len() {
+        let r: view Row = p.rows[row]
+        if r.figure is .Some(f) {
+            for i in 0..f.scene.labels.len() {
+                if out.len() >= limit { return out }
+                if holds(f.scene.labels[i].text, text) { out.push(Found { row, run: i, last: i, figure: true }) }
+            }
+        }
+        // The row's text as one string, so a match may cross a change of style or a line break.
+        let all = ""
+        let starts: Vec<u64> = []
+        for run in r.runs {
+            match run.join { .Same => {}, .Space => all.push(" "), .Apart => all.push("\n") }
+            starts.push(all.len())
+            all.push(run.text)
+        }
+        let at: u64 = 0
+        let run: u64 = 0
+        loop {
+            let hit = std.text.find_fold_from(all, text, at) catch { NotFound { .. } => break }
+            if out.len() >= limit { return out }
+            at = hit + text.len()
+            while run + 1 < starts.len() && starts[run + 1] <= hit { run += 1 }
+            let last = run
+            while last + 1 < starts.len() && starts[last + 1] < at { last += 1 }
+            out.push(Found {
+                row, run, last
+                from: std.num.min(hit - starts[run], r.runs[run].text.len())
+                to: std.num.min(at - starts[last], r.runs[last].text.len())
+            })
+        }
+    }
+    out
+}
+
+priv fn holds(s: str, text: str) -> bool { (try std.text.find_fold_from(s, text, 0)).is_ok() }
+
+/// Top of a match, from the top of the page.
+pub fn Page.found_y(p: Page, f: Found) -> f32 {
+    let r: view Row = p.rows[f.row]
+    if f.figure {
+        if r.figure is .Some(fig) { return p.tops[f.row] + fig.y + fig.scene.labels[f.run].y * fig.scale }
+    }
+    p.tops[f.row] + r.runs[f.run].at.y
+}

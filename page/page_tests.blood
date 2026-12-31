@@ -1,0 +1,174 @@
+namespace marrow.page
+
+priv fn lay(src: str, width: f32) -> Page needs { ui.WindowHost } {
+    layout(marrow.doc.parse(src), Ruler.fixed(), Setup { width }, Map.new())
+}
+
+priv fn assert_inside(p: Page) {
+    assert p.tops.len() == p.rows.len() + 1
+    for i in 0..p.rows.len() {
+        assert p.tops[i + 1] >= p.tops[i]
+        for run in p.rows[i].runs {
+            assert run.at.x >= -0.5
+            assert run.at.right() <= p.width + 1.0
+            assert run.at.bottom() <= p.rows[i].h + 1.0
+        }
+    }
+}
+
+test "a long paragraph wraps inside the column" {
+    provide { ui.WindowHost } {
+        let p = lay("one two three four five six seven eight nine ten eleven twelve **thirteen fourteen** fifteen\n", 200.0)
+        assert p.rows.len() == 1
+        assert p.rows[0].h > 60.0
+        assert_inside(p)
+    }
+}
+
+test "a word wider than the column breaks instead of overflowing" {
+    provide { ui.WindowHost } {
+        let p = lay("supercalifragilisticexpialidocious_supercalifragilisticexpialidocious\n", 120.0)
+        assert p.rows[0].runs.len() > 3
+        assert_inside(p)
+    }
+}
+
+test "style changes inside a word do not add a space" {
+    provide { ui.WindowHost } {
+        let p = lay("foo**bar** baz\n", 400.0)
+        let runs = p.rows[0].runs.len()
+        assert runs == 3
+        assert p.rows[0].runs[0].text == "foo"
+        assert std.f32.abs(p.rows[0].runs[1].at.x - p.rows[0].runs[0].at.right()) < 0.01
+    }
+}
+
+test "wide tables shrink to the column and wrap their cells" {
+    provide { ui.WindowHost } {
+        let p = lay("| Key | Description |\n|--|--|\n| a | a very long description that cannot fit on one line of this table at all |\n", 300.0)
+        assert p.rows.len() == 2
+        assert p.rows[1].h > p.rows[0].h
+        assert_inside(p)
+    }
+}
+
+test "long code splits into rows and long lines wrap" {
+    provide { ui.WindowHost } {
+        let src = "```rust\n"
+        for i in 0..100 { src.push("let value_$i = compute(1, 2, 3); // a comment that runs past the edge of the column\n") }
+        src.push("```\n")
+        let p = lay(src, 320.0)
+        assert p.rows.len() == 3
+        assert p.rows[0].copies == .Some(0)
+        assert p.rows[1].copies is .None
+        assert_inside(p)
+    }
+}
+
+test "links and heading anchors are recorded" {
+    provide { ui.WindowHost } {
+        let p = lay("# Top\n\nSee [docs](b.md).\n\n## Next Part\n", 400.0)
+        assert (p.anchors.get("next-part") ?? 99) == 2
+        assert p.rows[1].hots.len() == 1
+        assert p.rows[1].hots[0].link == 1
+    }
+}
+
+test "row_at finds the row under an offset" {
+    provide { ui.WindowHost } {
+        let p = lay("a\n\nb\n\nc\n", 400.0)
+        assert p.row_at(0.0) == 0
+        assert p.row_at(p.tops[1] + 1.0) == 1
+        assert p.row_at(99999.0) == 2
+        assert Page {}.row_at(5.0) == 0
+    }
+}
+
+priv fn draws(src: str) -> bool needs { ui.WindowHost } {
+    let p = lay("```mermaid\n$src\n```\n", 700.0)
+    if p.rows.len() != 1 { return false }
+    if p.rows[0].figure is .Some(f) {
+        return f.scene.labels.len() > 0 && f.scene.width * f.scale <= 700.5
+    }
+    false
+}
+
+test "every Mermaid kind the engine knows becomes a figure" {
+    provide { ui.WindowHost } {
+        assert draws("flowchart LR\nA[Start] --> B{Ok?}\nB -->|yes| C[Done]\nB -.->|no| A")
+        assert draws("sequenceDiagram\nAlice->>Bob: Hi\nBob-->>Alice: Yo")
+        assert draws("stateDiagram-v2\n[*] --> Idle\nIdle --> Busy : go\nBusy --> [*]")
+        assert draws("pie title Pets\n\"Dogs\" : 3\n\"Cats\" : 2")
+        assert draws("classDiagram\nAnimal <|-- Dog\nAnimal : +int age")
+    }
+}
+
+test "a broken diagram explains itself and shows its source" {
+    provide { ui.WindowHost } {
+        let p = lay("```mermaid\nflowchart TD\nA[unclosed --> B\n```\n", 700.0)
+        assert p.rows.len() == 2
+        assert p.rows[0].say.contains("error")
+        assert p.rows[1].say.contains("unclosed")
+    }
+}
+
+test "a missing image names itself" {
+    provide { ui.WindowHost } {
+        let p = lay("![Chart](missing.png)\n", 400.0)
+        assert p.images.len() == 1
+        assert p.rows[0].say.contains("[image: Chart]")
+    }
+}
+
+/// What a match covers, read back from the page.
+priv fn covered(p: Page, f: Found) -> str {
+    if f.figure { return if p.rows[f.row].figure is .Some(fig) { fig.scene.labels[f.run].text.clone() } else { "" } }
+    let out = ""
+    for k in f.run..=f.last {
+        let text: view str = p.rows[f.row].runs[k].text
+        let from = if k == f.run { f.from } else { 0 }
+        let to = if k == f.last { f.to } else { text.len() }
+        out.push(text[from..to])
+        if k < f.last { out.push("|") }
+    }
+    out
+}
+
+test "find ignores case and crosses styles and wrapped lines" {
+    provide { ui.WindowHost } {
+        let p = lay("# Red Blood\n\nsome re**d blo**od and red\nblood again\n", 150.0)
+        let got = p.find("red blood", 100)
+        assert got.len() == 3
+        assert covered(p, got[0]) == "Red Blood"
+        assert covered(p, got[1]).replace("|", "") == "red blood" || covered(p, got[1]).replace("|", "") == "redblood"
+        assert got[1].row == 1 && got[2].row == 1
+        assert p.found_y(got[2]) > p.found_y(got[1])
+        assert p.find("red blood", 2).len() == 2
+        assert p.find("", 100).is_empty()
+        assert p.find("absent", 100).is_empty()
+    }
+}
+
+test "find reaches code, tables and diagrams, and keeps cells apart" {
+    provide { ui.WindowHost } {
+        let p = lay("```rust\nlet vein = pump(1);\n```\n\n| vein | heart |\n|--|--|\n| a | b |\n\n```mermaid\nflowchart LR\nA[Vein] --> B[Heart]\n```\n", 700.0)
+        let got = p.find("vein", 100)
+        assert got.len() == 3
+        assert covered(p, got[0]) == "vein"
+        assert covered(p, got[1]) == "vein"
+        assert got[2].figure
+        assert covered(p, got[2]) == "Vein"
+        assert p.find("vein = pump(1)", 100).len() == 1
+        assert p.find("vein heart", 100).is_empty()
+    }
+}
+
+test "find keeps repeated and non-ASCII matches in place" {
+    provide { ui.WindowHost } {
+        let p = lay("aaaa é darah é\n", 400.0)
+        assert p.find("aa", 100).len() == 2
+        let got = p.find("é", 100)
+        assert got.len() == 2
+        assert covered(p, got[1]) == "é"
+    }
+}

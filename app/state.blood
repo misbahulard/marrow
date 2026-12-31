@@ -1,0 +1,410 @@
+/// What the window shows, and how each message changes it. `update` touches no files: work that
+/// needs the disk, the window or macOS goes on `State.jobs` and runs between frames.
+namespace marrow.app
+
+pub const HEADER_H: f32 = 52.0
+pub const SIDE_W: f32 = 264.0
+pub const TREE_ROW_H: f32 = 27.0
+/// Title, search field and margins above the tree.
+pub const TREE_TOP: f32 = 132.0
+pub const PAGE_TOP: f32 = 34.0
+pub const PAGE_BOTTOM: f32 = 90.0
+priv const COLUMN: f32 = 820.0
+priv const MARGIN: f32 = 44.0
+const HITS: u64 = 300
+const MATCHES: u64 = 5000
+
+pub enum Msg {
+    Resized(ui.WindowInfo)
+    Tick
+    Choose
+    Node(u64)
+    Hit(u64)
+    Query(str)
+    /// Move the highlight in the search hits up or down.
+    Pick(i64)
+    /// Open the highlighted hit.
+    OpenPick
+    ClearQuery
+    /// Open the bar that finds text in the page.
+    Find
+    FindText(str)
+    /// Go this many matches on, around the ends.
+    FindStep(i64)
+    FindClose
+    Wheel(f32)
+    SideWheel(f32)
+    /// Scroll so this fraction of the page is in the middle.
+    ScrollTo(f32)
+    Drop
+    /// Scroll by this many screens.
+    Screens(f32)
+    Top
+    Bottom
+    Link(u32)
+    Copy(u64)
+    CopyDone
+    Figure(u64)
+    Sidebar
+    Search
+    Zoom(i64)
+    Theme
+    Back
+    Forward
+    Reload
+    Reveal
+    Escape
+}
+
+/// A place in the history.
+pub struct Place {
+    pub path: str
+    pub scroll: f32
+}
+
+pub enum Job {
+    Choose
+    Open { path: str, anchor: str, scroll: f32 }
+    Expand(u64)
+    Relayout
+    Copy(str)
+    Url(str)
+    Reload
+    Watch
+    Reveal(str)
+}
+
+pub enum Shown {
+    /// The start screen.
+    Nothing
+    Page
+    /// A picture file, by its key in `State.pics`.
+    Picture
+    /// Why the file does not show.
+    Notice(str)
+}
+
+pub struct State {
+    pub w: f32
+    pub h: f32
+    pub dark: bool
+    pub zoom: i64 = 100
+    pub sidebar: bool = true
+
+    pub root: str = ""
+    pub nodes: Vec<marrow.tree.Node> = []
+    pub index: Vec<str> = []
+    pub query: str = ""
+    pub hits: Vec<str> = []
+    /// The highlighted hit.
+    pub pick: u64 = 0
+    pub side_scroll: f32 = 0.0
+
+    pub path: str = ""
+    /// Modification time of the open file, to notice edits.
+    pub stamp: i64 = 0
+    pub shown: Shown = .Nothing
+    pub doc: marrow.doc.Doc = marrow.doc.Doc {}
+    pub page: marrow.page.Page = marrow.page.Page {}
+    pub pics: Map<str, marrow.page.Picture> = Map.new()
+    pub scroll: f32 = 0.0
+    /// The scrollbar is held.
+    pub dragging: bool = false
+    pub figure: Option<u64> = .None
+    pub finding: bool = false
+    pub find: str = ""
+    pub found: Vec<marrow.page.Found> = []
+    /// The match the reader is at.
+    pub found_at: u64 = 0
+    pub copied: Option<u64> = .None
+
+    pub past: Vec<Place> = []
+    pub future: Vec<Place> = []
+    pub jobs: Vec<Job> = []
+}
+
+pub fn State.side(s: State) -> f32 { if s.sidebar { SIDE_W } else { 0.0 } }
+pub fn State.view_w(s: State) -> f32 { std.f32.max(s.w - s.side(), 100.0) }
+pub fn State.view_h(s: State) -> f32 { std.f32.max(s.h - HEADER_H, 50.0) }
+
+/// Width of the text column.
+pub fn State.column(s: State) -> f32 {
+    let most = COLUMN * std.f32.max(s.zoom.to_f32() / 100.0, 1.0)
+    std.f32.max(std.f32.min(s.view_w() - MARGIN * 2.0, most), 160.0)
+}
+
+pub fn State.scroll_max(s: State) -> f32 {
+    std.f32.max(s.page.height() + PAGE_TOP + PAGE_BOTTOM - s.view_h(), 0.0)
+}
+
+pub fn State.scroll_by(mut s: State, dy: f32) {
+    s.scroll = std.f32.max(std.f32.min(s.scroll + dy, s.scroll_max()), 0.0)
+}
+
+/// Rows the sidebar lists: search hits while searching, else the tree.
+pub fn State.side_rows(s: State) -> u64 {
+    if s.query.is_empty() { s.nodes.len() } else { s.hits.len() }
+}
+
+pub fn State.side_by(mut s: State, dy: f32) {
+    let most = std.f32.max(s.side_rows().to_f32() * TREE_ROW_H + 16.0 - (s.h - TREE_TOP), 0.0)
+    s.side_scroll = std.f32.max(std.f32.min(s.side_scroll + dy, most), 0.0)
+}
+
+/// Looks for the text again: it changed, or the page did. The match at or below `from` is current.
+pub fn State.seek(mut s: State, from: f32) {
+    s.found = if s.finding { s.page.find(s.find, MATCHES) } else { [] }
+    s.found_at = 0
+    for i in 0..s.found.len() {
+        if s.page.found_y(s.found[i]) >= from - 1.0 {
+            s.found_at = i
+            break
+        }
+    }
+}
+
+/// Where the current match is on the page, or the top of what shows.
+pub fn State.reading_at(s: State) -> f32 {
+    if s.found.is_empty() { s.scroll - PAGE_TOP } else { s.page.found_y(s.found[s.found_at]) }
+}
+
+/// Scrolls the current match into view, clear of the find bar.
+priv fn show_found(mut s: State) {
+    if s.found.is_empty() { return }
+    let y = PAGE_TOP + s.page.found_y(s.found[s.found_at])
+    let view = s.view_h()
+    if y < s.scroll + 64.0 || y > s.scroll + view - 48.0 {
+        s.scroll = 0.0
+        s.scroll_by(y - view * 0.35)
+    }
+}
+
+priv fn clear_query(mut s: State) {
+    s.query = ""
+    s.hits = []
+    s.side_scroll = 0.0
+}
+
+priv fn close_find(mut s: State) {
+    s.finding = false
+    s.found = []
+    s.found_at = 0
+}
+
+/// Leaves the open file for `path`, remembering where the reader was.
+priv fn go(mut s: State, path: str, anchor: str) {
+    if !s.path.is_empty() { s.past.push(Place { path: s.path.clone(), scroll: s.scroll }) }
+    s.future.clear()
+    s.jobs.push(.Open { path: path.clone(), anchor: anchor.clone(), scroll: 0.0 })
+}
+
+/// Scrolls to a heading. False when the page has no such heading.
+pub fn State.to_anchor(mut s: State, anchor: str) -> bool {
+    let .Some(row) = s.page.anchors.lookup(anchor) else { return false }
+    s.scroll = 0.0
+    s.scroll_by(s.page.tops[row])
+    true
+}
+
+/// Decodes `%20` and friends. Bad escapes stay as written.
+pub fn unescape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '%' && i + 2 < s.len() {
+            let hi = nibble(s.byte(i + 1))
+            let lo = nibble(s.byte(i + 2))
+            if hi < 16 && lo < 16 {
+                out.push_byte(hi * 16 + lo)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn nibble(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { c - '0' }
+    else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+    else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+    else { 255 }
+}
+
+/// A file named by a link or image in the open document.
+pub fn State.beside(s: State, target: str) -> str {
+    let path = unescape(target)
+    if path.starts_with("/") {
+        // GitHub reads a leading slash as the top of the repository.
+        let rooted = std.path.join(s.root, path[1..path.len()].clone())
+        return std.path.normalize(rooted)
+    }
+    let dir = std.path.parent(s.path) ?? "."
+    std.path.normalize(std.path.join(dir, path))
+}
+
+priv fn follow(mut s: State, link: u32) {
+    if link == 0 || link.to_u64() > s.doc.links.len() { return }
+    let url = s.doc.links[link.to_u64() - 1].clone()
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
+        s.jobs.push(.Url(move url))
+        return
+    }
+    let cut = url.find("#") ?? url.len()
+    let anchor = if cut < url.len() { unescape(url[cut + 1..url.len()].clone()) } else { "" }
+    if cut == 0 {
+        let from = s.scroll
+        if s.to_anchor(anchor) {
+            s.past.push(Place { path: s.path.clone(), scroll: from })
+            s.future.clear()
+        }
+        return
+    }
+    let file = s.beside(url[0..cut].clone())
+    go(mut s, file, anchor)
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Resized(info) => {
+            let relay = info.w != s.w
+            s.w = info.w
+            s.h = info.h
+            s.scroll_by(0.0)
+            s.side_by(0.0)
+            if relay { s.jobs.push(.Relayout) }
+        }
+        .Tick => s.jobs.push(.Watch)
+        .Choose => s.jobs.push(.Choose)
+        .Node(ix) => {
+            if ix >= s.nodes.len() { return }
+            if s.nodes[ix].dir {
+                s.jobs.push(.Expand(ix))
+            } else if s.nodes[ix].path != s.path {
+                let path = s.nodes[ix].path.clone()
+                go(mut s, path, "")
+            }
+        }
+        .Hit(ix) => {
+            if ix >= s.hits.len() { return }
+            s.pick = ix
+            let path = std.path.join(s.root, s.hits[ix])
+            if path != s.path { go(mut s, path, "") }
+        }
+        .Query(q) => {
+            s.hits = if q.is_empty() { [] } else { marrow.tree.search(s.index, q, HITS) }
+            s.query = move q
+            s.side_scroll = 0.0
+            s.pick = 0
+        }
+        .Pick(by) => {
+            if s.hits.is_empty() { return }
+            s.pick = std.num.clamp(s.pick.to_i64() + by, 0, s.hits.len().to_i64() - 1).to_u64()
+            // Keep the highlight in view.
+            let top = s.pick.to_f32() * TREE_ROW_H
+            let low = top + TREE_ROW_H - (s.h - TREE_TOP)
+            if top < s.side_scroll { s.side_scroll = top }
+            if low > s.side_scroll { s.side_scroll = low }
+        }
+        .OpenPick => {
+            if s.pick >= s.hits.len() { return }
+            let path = std.path.join(s.root, s.hits[s.pick])
+            if path != s.path { go(mut s, path, "") }
+        }
+        .ClearQuery => clear_query(mut s)
+        .Find => {
+            if !(s.shown is .Page) { return }
+            s.figure = .None
+            s.finding = true
+            let from = s.scroll - PAGE_TOP
+            s.seek(from)
+            cmds.focus(ui.key("root").child("main").child("page").child("find").child("bar").child("text"))
+        }
+        .FindText(q) => {
+            let from = s.reading_at()
+            s.find = move q
+            s.seek(from)
+            show_found(mut s)
+        }
+        .FindStep(by) => {
+            if s.found.is_empty() { return }
+            let n = s.found.len().to_i64()
+            s.found_at = ((s.found_at.to_i64() + by + n) % n).to_u64()
+            show_found(mut s)
+        }
+        .FindClose => close_find(mut s)
+        .Wheel(dy) => s.scroll_by(dy)
+        .SideWheel(dy) => s.side_by(dy)
+        .ScrollTo(at) => {
+            let full = s.page.height() + PAGE_TOP + PAGE_BOTTOM
+            s.scroll = 0.0
+            s.scroll_by(at * full - s.view_h() * 0.5)
+            s.dragging = true
+        }
+        .Drop => s.dragging = false
+        .Screens(n) => s.scroll_by(n * (s.view_h() - 40.0))
+        .Top => s.scroll = 0.0
+        .Bottom => s.scroll = s.scroll_max()
+        .Link(link) => follow(mut s, link)
+        .Copy(ix) => {
+            if ix >= s.doc.blocks.len() { return }
+            let text = match s.doc.blocks[ix].kind {
+                .Code { text, .. } => text.clone()
+                .Mermaid { text } => text.clone()
+                _ => return
+            }
+            s.jobs.push(.Copy(move text))
+            s.copied = .Some(ix)
+            cmds.after(std.time.millis(1500), .CopyDone)
+        }
+        .CopyDone => s.copied = .None
+        .Figure(row) => s.figure = .Some(row)
+        .Sidebar => {
+            s.sidebar = !s.sidebar
+            s.jobs.push(.Relayout)
+        }
+        .Search => {
+            if s.root.is_empty() { return }
+            if !s.sidebar {
+                s.sidebar = true
+                s.jobs.push(.Relayout)
+            }
+            cmds.focus(ui.key("root").child("side").child("find").child("search"))
+        }
+        .Zoom(step) => {
+            let to = if step == 0 { 100 } else { std.num.clamp(s.zoom + step, 60, 240) }
+            if to != s.zoom {
+                s.zoom = to
+                s.jobs.push(.Relayout)
+            }
+        }
+        .Theme => {
+            s.dark = !s.dark
+            s.jobs.push(.Relayout)
+        }
+        .Back => {
+            let .Some(place) = (try s.past.pop()).ok() else { return }
+            s.future.push(Place { path: s.path.clone(), scroll: s.scroll })
+            s.jobs.push(.Open { path: place.path.clone(), anchor: "", scroll: place.scroll })
+        }
+        .Forward => {
+            let .Some(place) = (try s.future.pop()).ok() else { return }
+            s.past.push(Place { path: s.path.clone(), scroll: s.scroll })
+            s.jobs.push(.Open { path: place.path.clone(), anchor: "", scroll: place.scroll })
+        }
+        .Reload => s.jobs.push(.Reload)
+        .Reveal => if !s.path.is_empty() { s.jobs.push(.Reveal(s.path.clone())) }
+        .Escape => {
+            if s.figure.is_some() {
+                s.figure = .None
+            } else if s.finding {
+                close_find(mut s)
+            } else if !s.query.is_empty() {
+                clear_query(mut s)
+            }
+        }
+    }
+}

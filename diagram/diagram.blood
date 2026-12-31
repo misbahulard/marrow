@@ -1,0 +1,186 @@
+/// Mermaid source to a drawable scene. The `mermaid` package draws flowcharts, sequences, states,
+/// classes and pies; entity-relationship and mind maps are rewritten into those, and timelines and
+/// Gantt charts are laid out here.
+namespace marrow.diagram
+
+pub fn scene<M: mermaid.TextMeasure>(src: str, style: mermaid.Style, m: M) -> mermaid.Scene fails { mermaid.Error } {
+    match std.text.ascii_lower_str(kind(src)) {
+        "erdiagram" => mermaid.layout_with(mermaid.parse(entities(src)?)?, style, m)?
+        "mindmap" => mermaid.layout_with(mermaid.parse(mindmap(src)?)?, style, m)?
+        "timeline" => timeline(src, style, m)?
+        "gantt" => gantt(src, style, m)?
+        _ => mermaid.layout_with(mermaid.parse(src)?, style, m)?
+    }
+}
+
+/// Source lines with front matter and comments blanked, so line numbers still match.
+fn body(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let front = false
+    let seen = false
+    for l in src.lines() {
+        let t = l.trim()
+        if t == "---" && (front || !seen) {
+            front = !front
+            out.push("")
+        } else if front || t.starts_with("%%") {
+            out.push("")
+        } else {
+            if !t.is_empty() { seen = true }
+            out.push(l.clone())
+        }
+    }
+    out
+}
+
+/// The word that names the diagram's kind.
+pub fn kind(src: str) -> str {
+    for l in body(src) {
+        let t = l.trim()
+        if t.is_empty() { continue }
+        return t[0..(t.find(" ") ?? t.len())].clone()
+    }
+    ""
+}
+
+/// The rest of `line` after the word `word`, when it starts with it.
+fn after(line: str, word: str) -> Option<str> {
+    if !line.starts_with(word) { return .None }
+    if line.len() == word.len() { return .Some("") }
+    if line.byte(word.len()) != ' ' { return .None }
+    .Some(line[word.len()..line.len()].trim())
+}
+
+/// `text` as the inside of a quoted Mermaid label.
+fn quoted(text: str) -> str { text.replace("\"", "&quot;").replace("<", "&lt;") }
+
+fn bad(line: u64, message: str) -> mermaid.Error { .Syntax { line: line.to_u32() + 1, col: 1, message: message.clone() } }
+
+// Entity-relationship, as a class diagram.
+
+priv fn cardinality(s: str) -> str {
+    match s {
+        "||" => "1"
+        "|o" | "o|" => "0..1"
+        "}o" | "o{" => "0..*"
+        "}|" | "|{" => "1..*"
+        _ => ""
+    }
+}
+
+/// Where a relationship's six-character operator starts.
+priv fn relation_at(l: str) -> Option<u64> {
+    if l.len() < 6 { return .None }
+    for i in 0..(l.len() - 5) {
+        if !l.is_char_boundary(i) || !l.is_char_boundary(i + 2) || !l.is_char_boundary(i + 4) || !l.is_char_boundary(i + 6) { continue }
+        let mid = l[i + 2..i + 4].clone()
+        if mid != "--" && mid != ".." { continue }
+        if !cardinality(l[i..i + 2].clone()).is_empty() && !cardinality(l[i + 4..i + 6].clone()).is_empty() { return .Some(i) }
+    }
+    .None
+}
+
+/// The class standing for an entity written `NAME`, `"Name"` or `id[Label]`.
+priv fn entity(written: str, mut ids: Map<str, str>, mut out: str) -> str {
+    let w = written.trim()
+    let open = w.find("[") ?? w.len()
+    let key = w[0..open].trim().replace("\"", "")
+    if ids.lookup(key) is .Some(id) {
+        return id
+    }
+    let label = if open < w.len() { w[open + 1..w.len()].clone().replace("]", "").replace("\"", "") } else { key.clone() }
+    let id = "E${ids.len()}"
+    ids.insert(move key, id.clone())
+    out.push("class $id[\"${quoted(label)}\"]\n")
+    id
+}
+
+priv fn entities(src: str) -> str fails { mermaid.Error } {
+    let out = "classDiagram\n"
+    let ids: Map<str, str> = Map.new()
+    let inside = ""
+    let head = false
+    let lines = body(src)
+    for n in 0..lines.len() {
+        let l = lines[n].trim()
+        if l.is_empty() { continue }
+        if !head { head = true; continue }
+        if !inside.is_empty() {
+            if l == "}" { inside = ""; continue }
+            // `type name PK, FK "comment"`: the comment is dropped, as Mermaid's own table is wide enough.
+            let cut = l.find("\"") ?? l.len()
+            let words = l[0..cut].trim().replace("(", "&#40;").replace(")", "&#41;").replace("~", " ")
+            out.push("$inside : $words\n")
+            continue
+        }
+        if after(l, "direction") is .Some(d) { out.push("direction $d\n"); continue }
+        if after(l, "title").is_some() || l.starts_with("accTitle") || l.starts_with("accDescr") || after(l, "style").is_some() || after(l, "classDef").is_some() || after(l, "class").is_some() { continue }
+        if relation_at(l) is .Some(at) {
+            let rest = l[at + 6..l.len()].clone()
+            let colon = rest.find(":") ?? rest.len()
+            let label = if colon < rest.len() { rest[colon + 1..rest.len()].trim().replace("\"", "") } else { "" }
+            let a = entity(l[0..at].clone(), mut ids, mut out)
+            let b = entity(rest[0..colon].clone(), mut ids, mut out)
+            let line = l[at + 2..at + 4].clone()
+            out.push("$a \"${cardinality(l[at..at + 2].clone())}\" $line \"${cardinality(l[at + 4..at + 6].clone())}\" $b")
+            if !label.is_empty() { out.push(" : ${quoted(label)}") }
+            out.push("\n")
+            continue
+        }
+        if l.ends_with("{") {
+            inside = entity(l[0..l.len() - 1].clone(), mut ids, mut out)
+        } else if l.ends_with("}") && l.contains("{") {
+            let _ = entity(l[0..(l.find("{") ?? 0)].clone(), mut ids, mut out)
+        } else if !l.contains(" ") || l.contains("[") {
+            let _ = entity(l, mut ids, mut out)
+        } else {
+            fail bad(n, "expected an entity or a relationship")
+        }
+    }
+    if ids.is_empty() { fail .Empty }
+    out
+}
+
+// Mind map, as a flowchart.
+
+/// A node's label and the brackets Mermaid's flowchart wants around it.
+priv fn bubble(written: str) -> (str, str, str) {
+    let forms: [(str, str, str, str); 6] = [
+        ("((", "))", "((", "))"), ("))", "((", "((", "))"), ("{{", "}}", "{{", "}}"),
+        (")", "(", "(", ")"), ("(", ")", "(", ")"), ("[", "]", "[", "]"),
+    ]
+    for f in forms {
+        let at = written.find(f.0) ?? written.len()
+        if at < written.len() && written.ends_with(f.1) && at + f.0.len() + f.1.len() <= written.len() {
+            let text = written[at + f.0.len()..written.len() - f.1.len()].trim().replace("\"", "").replace("`", "")
+            return (move text, f.2.clone(), f.3.clone())
+        }
+    }
+    (written.clone(), "(", ")")
+}
+
+priv fn mindmap(src: str) -> str fails { mermaid.Error } {
+    let out = "flowchart LR\n"
+    // Indent and number of each open ancestor.
+    let path: Vec<(u64, u64)> = []
+    let count: u64 = 0
+    let head = false
+    for l in body(src) {
+        let t = l.trim()
+        if t.is_empty() { continue }
+        if !head { head = true; continue }
+        if t.starts_with("::") { continue }
+        let indent: u64 = 0
+        for i in 0..l.len() {
+            if l.byte(i) == ' ' { indent += 1 } else if l.byte(i) == '\t' { indent += 4 } else { break }
+        }
+        while !path.is_empty() && path[path.len() - 1].0 >= indent { let _ = (try path.pop()).ok() }
+        let (text, open, close) = bubble(t)
+        out.push("n$count$open\"${quoted(text)}\"$close\n")
+        if !path.is_empty() { out.push("n${path[path.len() - 1].1} --- n$count\n") }
+        path.push((indent, count))
+        count += 1
+    }
+    if count == 0 { fail .Empty }
+    out
+}

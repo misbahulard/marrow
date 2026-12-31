@@ -1,0 +1,78 @@
+namespace marrow.tree
+
+priv fn seed() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/w/docs/deep")?
+    std.sys.Fs.make_dir_all("/w/node_modules/x")?
+    std.sys.write_text("/w/readme.md", "# hi")?
+    std.sys.write_text("/w/Alpha.txt", "a")?
+    std.sys.write_text("/w/.secret", "s")?
+    std.sys.write_text("/w/docs/guide.md", "g")?
+    std.sys.write_text("/w/docs/deep/end.md", "e")?
+    std.sys.write_text("/w/node_modules/x/readme.md", "n")?
+}
+
+test "folders come first, names sort without case, hidden files stay hidden" {
+    provide { std.sys.MemFs } {
+        seed()?
+        let n = list("/w", 0)?
+        assert n.len() == 4
+        assert n[0].name == "docs"
+        assert n[2].name == "Alpha.txt"
+        assert n[3].name == "readme.md"
+    }
+}
+
+test "toggle opens a folder in place and closes everything below it" {
+    provide { std.sys.MemFs } {
+        seed()?
+        let n = list("/w", 0)?
+        toggle(mut n, 0)?
+        assert n.len() == 6
+        assert n[1].name == "deep"
+        assert n[1].depth == 1
+        toggle(mut n, 1)?
+        assert n.len() == 7
+        toggle(mut n, 0)?
+        assert n.len() == 4
+        assert !n[0].open
+    }
+}
+
+test "refresh keeps folders open and shows new files" {
+    provide { std.sys.MemFs } {
+        seed()?
+        let n = list("/w", 0)?
+        toggle(mut n, 0)?
+        std.sys.write_text("/w/docs/new.md", "n")?
+        let m = refresh("/w", n)?
+        assert m.len() == 7
+        assert m[0].open
+    }
+}
+
+test "reveal opens the folders above a file" {
+    provide { std.sys.MemFs } {
+        seed()?
+        let n = list("/w", 0)?
+        let at = reveal("/w", mut n, "/w/docs/deep/end.md")
+        assert at == .Some(2)
+        assert reveal("/w", mut n, "/elsewhere/x.md") is .None
+    }
+}
+
+test "search indexes nested files, skips package folders and matches every word" {
+    provide { std.sys.MemFs } {
+        seed()?
+        let files = index("/w")
+        assert files.len() == 4
+        assert search(files, "DOCS end", 10) == ["docs/deep/end.md"]
+        assert search(files, "", 2).len() == 2
+        assert search(files, "zzz", 10).is_empty()
+    }
+}
+
+test "file types" {
+    assert file_type("a/README.MD") is .Markdown
+    assert file_type("x.svg") is .Picture
+    assert file_type("Makefile") is .Source
+}

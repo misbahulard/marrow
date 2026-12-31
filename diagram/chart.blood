@@ -1,0 +1,383 @@
+/// Timelines and Gantt charts, laid out straight into a scene.
+namespace marrow.diagram
+
+priv fn fade(c: color.Rgba, a: f32) -> color.Rgba { color.Rgba { r: c.r, g: c.g, b: c.b, a: c.a * a } }
+
+priv fn write(mut s: mermaid.Scene, x: f32, y: f32, w: f32, h: f32, text: str, font: mermaid.FontSpec, align: mermaid.TextAlign, ink: color.Rgba) {
+    s.labels.push(mermaid.Label { key: s.labels.len(), text: text.clone(), x, y, w, h, font, align, color: ink })
+}
+
+priv fn fill(mut s: mermaid.Scene, x: f32, y: f32, w: f32, h: f32, radius: f32, ink: color.Rgba, layer: u8) {
+    s.fills.push(.Rect { x, y, w, h, radius, corners: .Rounded, color: ink, layer })
+}
+
+priv fn rule(mut s: mermaid.Scene, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: color.Rgba) {
+    s.strokes.push(mermaid.Stroke { p0: mermaid.Pt.new(x0, y0), p1: mermaid.Pt.new(x1, y1), color: ink, width, kind: .Line, layer: 1 })
+}
+
+/// `text` in lines no wider than `room`.
+priv fn wrap<M: mermaid.TextMeasure>(m: M, text: str, font: mermaid.FontSpec, room: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.replace("<br/>", "<br>").split("<br>") {
+        let line = ""
+        for word in part.trim().split(" ") {
+            let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+            if !line.is_empty() && m.measure_line(longer, font).w > room {
+                out.push(move line)
+                line = word.clone()
+            } else {
+                line = move longer
+            }
+        }
+        out.push(move line)
+    }
+    out
+}
+
+/// A title across the top. Returns the space it takes.
+priv fn title(mut s: mermaid.Scene, text: str, width: f32, style: mermaid.Style) -> f32 {
+    if text.is_empty() { return style.padding }
+    let h = style.title_font_pt * 1.4
+    write(mut s, 0.0, style.padding, width, h, text, mermaid.FontSpec { size_pt: style.title_font_pt, weight: 600 }, .Center, style.text)
+    style.padding + h + style.title_font_pt
+}
+
+// Timeline
+
+priv struct Period {
+    section: str
+    name: Vec<str>
+    events: Vec<Vec<str>>
+}
+
+priv const WHEEL: [u32; 6] = [0x4C8DFFFF, 0x3FB27FFF, 0xD9903DFF, 0xA57BEAFF, 0xE0698AFF, 0x2FA9BDFF]
+
+priv fn timeline<M: mermaid.TextMeasure>(src: str, style: mermaid.Style, m: M) -> mermaid.Scene fails { mermaid.Error } {
+    let u = style.font_pt / 13.0
+    let col = 150.0 * u
+    let gap = 14.0 * u
+    let pad = 10.0 * u
+    let line_h = style.font_pt * 1.4
+    let bold = mermaid.FontSpec { size_pt: style.font_pt, weight: 600 }
+    let plain = mermaid.FontSpec { size_pt: style.font_pt }
+    let heading = ""
+    let section = ""
+    let sections: Vec<str> = []
+    let all: Vec<Period> = []
+    let head = false
+    for l in body(src) {
+        let t = l.trim()
+        if t.is_empty() { continue }
+        if !head { head = true; continue }
+        if after(t, "title") is .Some(x) { heading = move x; continue }
+        if after(t, "section") is .Some(x) { section = move x; continue }
+        let parts = t.split(":")
+        let from: u64 = 1
+        if parts[0].trim().is_empty() && !all.is_empty() {
+            // `: another event` belongs to the period above.
+        } else {
+            if !sections.contains(section) { sections.push(section.clone()) }
+            all.push(Period { section: section.clone(), name: wrap(m, parts[0], bold, col - pad * 2.0), events: [] })
+        }
+        for i in from..parts.len() { all[all.len() - 1].events.push(wrap(m, parts[i], plain, col - pad * 2.0)) }
+    }
+    if all.is_empty() { fail .Empty }
+    let per = std.num.clamp(((style.max_width - style.padding * 2.0 + gap) / (col + gap)).to_u64(), 1, all.len())
+    let width = style.padding * 2.0 + per.to_f32() * (col + gap) - gap
+    let s = mermaid.Scene { width }
+    let y = title(mut s, heading, width, style)
+    let from: u64 = 0
+    while from < all.len() {
+        let to = std.num.min(from + per, all.len())
+        let named = false
+        let tall: u64 = 1
+        for i in from..to {
+            if !all[i].section.is_empty() { named = true }
+            tall = std.num.max(tall, all[i].name.len())
+        }
+        if named {
+            for i in from..to {
+                if i == from || all[i].section != all[i - 1].section {
+                    let x = style.padding + (i - from).to_f32() * (col + gap)
+                    write(mut s, x, y, col, line_h, all[i].section, bold, .Left, style.muted)
+                }
+            }
+            y += line_h + 6.0 * u
+        }
+        let head_h = tall.to_f32() * line_h + pad * 2.0
+        rule(mut s, style.padding, y + head_h + gap, style.padding + (to - from).to_f32() * (col + gap) - gap, y + head_h + gap, 2.0 * u, style.line)
+        let low = y
+        for i in from..to {
+            let p: view Period = all[i]
+            let x = style.padding + (i - from).to_f32() * (col + gap)
+            let which: u64 = 0
+            if sections.len() > 1 { for k in 0..sections.len() { if sections[k] == p.section { which = k } } } else { which = i }
+            let hue = color.from_rgba_u32(WHEEL[which % 6])
+            fill(mut s, x, y, col, head_h, 8.0 * u, fade(hue, 0.3), 2)
+            let ty = y + (head_h - p.name.len().to_f32() * line_h) * 0.5
+            for k in 0..p.name.len() { write(mut s, x + pad, ty + k.to_f32() * line_h, col - pad * 2.0, line_h, p.name[k], bold, .Center, style.text) }
+            let ey = y + head_h + gap * 2.0
+            for e in p.events {
+                let h = e.len().to_f32() * line_h + pad * 1.4
+                fill(mut s, x, ey, col, h, 6.0 * u, fade(hue, 0.13), 2)
+                fill(mut s, x, ey, 3.0 * u, h, 1.5 * u, hue, 3)
+                for k in 0..e.len() { write(mut s, x + pad, ey + pad * 0.7 + k.to_f32() * line_h, col - pad * 2.0, line_h, e[k], plain, .Left, style.text) }
+                ey += h + 8.0 * u
+            }
+            low = std.f32.max(low, ey)
+        }
+        y = low + gap
+        from = to
+    }
+    s.height = y - gap + style.padding
+    s
+}
+
+// Gantt
+
+/// Days since 1970-01-01 of a civil date.
+priv fn days(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = (m + 9) % 12
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + d - 1 - 719468
+}
+
+priv fn civil(z0: i64) -> (i64, i64, i64) {
+    let z = z0 + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// A date written in Mermaid's `dateFormat`, in days.
+priv fn read_date(text: str, format: str) -> Option<f64> {
+    let v: [i64; 5] = [1970, 1, 1, 0, 0]
+    let names: [str; 5] = ["YYYY", "MM", "DD", "HH", "mm"]
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < format.len() {
+        let hit = false
+        for k in 0..5 {
+            let n = names[k].len()
+            if i + n <= format.len() && format.is_char_boundary(i + n) && format[i..i + n].clone() == names[k] {
+                let from = at
+                while at < text.len() && at - from < n && text.byte(at) >= '0' && text.byte(at) <= '9' { at += 1 }
+                if at == from { return .None }
+                v[k] = std.num.parse_i64(text[from..at].clone()) ?? 0
+                i += n
+                hit = true
+                break
+            }
+        }
+        if !hit {
+            // Seconds and the like may be left off.
+            if at < text.len() && text.byte(at) == format.byte(i) { at += 1 } else if at < text.len() { return .None } else { break }
+            i += 1
+        }
+    }
+    if v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 { return .None }
+    .Some(days(v[0], v[1], v[2]).to_f64() + v[3].to_f64() / 24.0 + v[4].to_f64() / 1440.0)
+}
+
+/// `3d`, `2w`, `12h`, in days.
+priv fn read_span(text: str) -> Option<f64> {
+    let i: u64 = 0
+    while i < text.len() && ((text.byte(i) >= '0' && text.byte(i) <= '9') || text.byte(i) == '.') { i += 1 }
+    if i == 0 || i == text.len() { return .None }
+    let n = std.num.parse_f64(text[0..i].clone()) ?? 0.0
+    match text[i..text.len()].trim() {
+        "ms" => .Some(n / 86_400_000.0)
+        "s" => .Some(n / 86_400.0)
+        "m" => .Some(n / 1440.0)
+        "h" => .Some(n / 24.0)
+        "d" => .Some(n)
+        "w" => .Some(n * 7.0)
+        "M" => .Some(n * 30.0)
+        "y" => .Some(n * 365.0)
+        _ => .None
+    }
+}
+
+/// `start` plus `n` days of work, skipping Saturdays and Sundays when asked.
+priv fn work(start: f64, n: f64, weekends: bool) -> f64 {
+    if !weekends { return start + n }
+    let at = start
+    let left = n
+    while left > 0.0 && left < 4000.0 {
+        // 1970-01-01 was a Thursday.
+        let day = (std.f64.floor(at).to_i64() + 4) % 7
+        let step = std.f64.min(left, 1.0)
+        at += step
+        if day != 0 && day != 6 { left -= step }
+    }
+    at
+}
+
+@derive(Copy)
+priv struct Tags { done: bool = false, active: bool = false, crit: bool = false, milestone: bool = false }
+
+priv struct Task {
+    name: str
+    id: str
+    /// A section's heading, not a task.
+    heading: bool = false
+    from: f64 = 0.0
+    to: f64 = 0.0
+    tags: Tags = Tags {}
+}
+
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv fn tick_name(t: f64, step: f64) -> str {
+    let day = std.f64.floor(t + 0.0001)
+    if step < 1.0 {
+        let mins = std.f64.round((t - day) * 1440.0).to_i64()
+        let m = mins % 60
+        return "${mins / 60}:${if m < 10 { "0" } else { "" }}$m"
+    }
+    let (y, m, d) = civil(day.to_i64())
+    let name: view str = MONTHS[(m - 1).to_u64()]
+    if step >= 300.0 { "$y" } else if step >= 28.0 { "$name $y" } else { "$d $name" }
+}
+
+/// Finds a task by id.
+priv fn find(all: Vec<Task>, id: str) -> Option<u64> {
+    for i in 0..all.len() { if !all[i].heading && !id.is_empty() && all[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn read_task(all: Vec<Task>, name: str, spec: str, format: str, weekends: bool, line: u64) -> Task fails { mermaid.Error } {
+    let t = Task { name: name.clone(), id: "" }
+    let rest: Vec<str> = []
+    for f in spec.split(",") {
+        match f.trim() {
+            "done" => t.tags.done = true
+            "active" => t.tags.active = true
+            "crit" => t.tags.crit = true
+            "milestone" => t.tags.milestone = true
+            x => if !x.is_empty() { rest.push(x.clone()) }
+        }
+    }
+    let n = rest.len()
+    if n == 0 { fail bad(line, "a task needs a length or an end date") }
+    if n >= 3 { t.id = rest[0].clone() }
+    let start: f64 = 0.0
+    for p in all { if !p.heading { start = p.to } }
+    if n >= 2 {
+        let s: view str = rest[n - 2]
+        if after(s, "after") is .Some(ids) {
+            start = 0.0
+            for id in ids.split(" ") {
+                if find(all, id) is .Some(i) { start = std.f64.max(start, all[i].to) } else if !id.is_empty() { fail bad(line, "this task comes after one that is not defined") }
+            }
+        } else if read_date(s, format) is .Some(d) {
+            start = d
+        } else if n == 2 {
+            // `id, 3d`: named, following the task before it.
+            t.id = s.to_owned()
+        } else {
+            fail bad(line, "this start date does not match dateFormat")
+        }
+    }
+    t.from = start
+    let e: view str = rest[n - 1]
+    if read_span(e) is .Some(len) {
+        t.to = work(start, len, weekends)
+    } else if read_date(e, format) is .Some(d) {
+        t.to = d
+    } else {
+        fail bad(line, "this end is neither a length nor a date")
+    }
+    if t.to < t.from { t.to = t.from }
+    t
+}
+
+priv fn gantt<M: mermaid.TextMeasure>(src: str, style: mermaid.Style, m: M) -> mermaid.Scene fails { mermaid.Error } {
+    let u = style.font_pt / 13.0
+    let bold = mermaid.FontSpec { size_pt: style.font_pt, weight: 600 }
+    let plain = mermaid.FontSpec { size_pt: style.font_pt }
+    let small = mermaid.FontSpec { size_pt: style.edge_font_pt }
+    let heading = ""
+    let format = "YYYY-MM-DD"
+    let weekends = false
+    let all: Vec<Task> = []
+    let head = false
+    let lines = body(src)
+    for n in 0..lines.len() {
+        let t = lines[n].trim()
+        if t.is_empty() { continue }
+        if !head { head = true; continue }
+        if after(t, "title") is .Some(x) { heading = move x; continue }
+        if after(t, "dateFormat") is .Some(x) { format = move x; continue }
+        if after(t, "excludes") is .Some(x) { weekends = x.contains("weekends"); continue }
+        if after(t, "section") is .Some(x) { all.push(Task { name: move x, id: "", heading: true }); continue }
+        let colon = t.find(":") ?? t.len()
+        // Settings that change only the look.
+        if colon == t.len() || t.starts_with("accTitle") || t.starts_with("accDescr") || after(t, "click").is_some() || after(t, "axisFormat").is_some() || after(t, "tickInterval").is_some() || after(t, "todayMarker").is_some() { continue }
+        let task = read_task(all, t[0..colon].trim(), t[colon + 1..t.len()].clone(), format, weekends, n)?
+        all.push(move task)
+    }
+    let lo: f64 = 1.0e12
+    let hi: f64 = -1.0e12
+    let names: f32 = 60.0 * u
+    for t in all {
+        names = std.f32.max(names, m.measure_line(t.name, if t.heading { bold } else { plain }).w + 8.0 * u)
+        if !t.heading {
+            lo = std.f64.min(lo, t.from)
+            hi = std.f64.max(hi, t.to)
+        }
+    }
+    if hi < lo { fail .Empty }
+    if hi - lo < 0.001 { hi = lo + 1.0 }
+    let width = std.f32.max(style.max_width, 420.0 * u)
+    names = std.f32.min(names, width * 0.4)
+    let left = style.padding + names + 10.0 * u
+    let room = width - left - style.padding - 20.0 * u
+    let px = room / (hi - lo).to_f32()
+    let s = mermaid.Scene { width }
+    let top = title(mut s, heading, width, style) + style.edge_font_pt * 1.8
+    let row = 28.0 * u
+
+    let steps: [f64; 13] = [1.0 / 24.0, 0.125, 0.25, 0.5, 1.0, 2.0, 7.0, 14.0, 28.0, 91.0, 182.0, 365.0, 1826.0]
+    let step = steps[12]
+    for x in steps { if (hi - lo) / x <= std.f64.max((room / (80.0 * u)).to_f64(), 2.0) { step = x; break } }
+    let bottom = top + all.len().to_f32() * row
+    let tick = lo
+    while tick <= hi + 0.0001 {
+        let x = left + (tick - lo).to_f32() * px
+        rule(mut s, x, top - 4.0 * u, x, bottom, 1.0, fade(style.line, 0.35))
+        write(mut s, x - 40.0 * u, top - style.edge_font_pt * 1.8, 80.0 * u, style.edge_font_pt * 1.35, tick_name(tick, step), small, .Center, style.muted)
+        tick += step
+    }
+    for i in 0..all.len() {
+        let t: view Task = all[i]
+        let y = top + i.to_f32() * row
+        if t.heading {
+            fill(mut s, style.padding, y, width - style.padding * 2.0, row, 5.0 * u, style.node_fill, 0)
+            write(mut s, style.padding + 6.0 * u, y, names, row, t.name, bold, .Left, style.text)
+            continue
+        }
+        write(mut s, style.padding + 6.0 * u, y, names, row, t.name, plain, .Left, style.text)
+        // Amber, since the page's accent is already red.
+        let hue = if t.tags.crit { color.from_rgba_u32(0xD9822BFF) } else if t.tags.done { fade(style.muted, 0.6) } else if t.tags.active { style.node_border } else { fade(style.node_border, 0.6) }
+        let x = left + (t.from - lo).to_f32() * px
+        if t.tags.milestone {
+            let r = row * 0.32
+            let c = mermaid.Pt.new(x, y + row * 0.5)
+            let from = s.tris.len().to_u32()
+            s.tris.push(mermaid.SceneTri { a: mermaid.Pt.new(c.x, c.y - r), b: mermaid.Pt.new(c.x + r, c.y), c: mermaid.Pt.new(c.x, c.y + r) })
+            s.tris.push(mermaid.SceneTri { a: mermaid.Pt.new(c.x, c.y - r), b: mermaid.Pt.new(c.x, c.y + r), c: mermaid.Pt.new(c.x - r, c.y) })
+            s.fills.push(.Tris { from, len: 2, color: hue, layer: 2 })
+        } else {
+            fill(mut s, x, y + row * 0.17, std.f32.max((t.to - t.from).to_f32() * px, 3.0 * u), row * 0.66, 4.0 * u, hue, 2)
+        }
+    }
+    s.height = bottom + style.padding
+    s
+}

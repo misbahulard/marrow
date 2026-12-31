@@ -1,0 +1,114 @@
+/// A Markdown file as a flat list of leaf blocks. Lists and quotes are not nodes: each leaf keeps
+/// its own indent, quote bars and list marker, so layout and drawing never walk a tree.
+namespace marrow.doc
+
+/// Visual family of a quote. GitHub alerts are quotes with a tone.
+@derive(Copy, Eq, Show)
+pub enum Tone { Plain, Note, Tip, Important, Warning, Caution }
+
+pub fn Tone.title(t: Tone) -> str {
+    match t {
+        .Plain => ""
+        .Note => "Note"
+        .Tip => "Tip"
+        .Important => "Important"
+        .Warning => "Warning"
+        .Caution => "Caution"
+    }
+}
+
+/// Inline style of a run of text.
+@derive(Copy, Eq, Show)
+pub struct Look {
+    pub bold: bool = false
+    pub italic: bool = false
+    pub strike: bool = false
+    pub code: bool = false
+    /// One past the index into `Doc.links`; zero is no link.
+    pub link: u32 = 0
+}
+
+pub enum Span {
+    Text { text: str, look: Look }
+    /// `src` is as written in the document, `alt` is its description. `width` zero is natural size.
+    Image { src: str, alt: str, link: u32, width: f32 }
+    Break
+}
+
+@derive(Copy, Eq, Show)
+pub enum Marker {
+    None
+    Bullet { depth: u64 }
+    Number { n: u64 }
+    Task { done: bool }
+}
+
+/// A quote's vertical bar, `x` points from the left edge of the page.
+@derive(Copy, Eq, Show)
+pub struct Bar {
+    pub x: f32
+    pub tone: Tone
+}
+
+@derive(Copy, Eq, Show)
+pub enum CellAlign { Left, Center, Right }
+
+pub struct Cell {
+    pub spans: Vec<Span>
+}
+
+pub enum Kind {
+    Heading { level: u64, spans: Vec<Span>, slug: str }
+    Para { spans: Vec<Span> }
+    AlertTitle { tone: Tone }
+    Code { lang: str, text: str }
+    Mermaid { text: str }
+    /// `cells` holds the header row first, `aligns.len()` cells to a row.
+    Table { aligns: Vec<CellAlign>, cells: Vec<Cell> }
+    Rule
+}
+
+pub struct Block {
+    pub kind: Kind
+    pub indent: f32 = 0.0
+    pub bars: Vec<Bar> = []
+    pub marker: Marker = .None
+    /// Belongs to a tight list, so it sits close to its neighbour.
+    pub tight: bool = false
+}
+
+pub struct Doc {
+    pub blocks: Vec<Block> = []
+    pub links: Vec<str> = []
+}
+
+pub const QUOTE_INDENT: f32 = 18.0
+pub const LIST_INDENT: f32 = 26.0
+
+/// The plain words of `spans`, for heading anchors and screen readers.
+pub fn plain(spans: Vec<Span>) -> str {
+    let out = ""
+    for s in spans {
+        match s {
+            .Text { text, .. } => out.push(text)
+            .Image { alt, .. } => out.push(alt)
+            .Break => out.push(" ")
+        }
+    }
+    out
+}
+
+/// GitHub's heading anchor: lower case, spaces to dashes, punctuation dropped.
+pub fn slug(title: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let low = std.text.ascii_lower_str(title.trim())
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        if c == ' ' {
+            out.push_byte('-')
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c >= 128u8 {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? ""
+}

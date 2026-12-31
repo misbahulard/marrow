@@ -1,0 +1,113 @@
+/// A laid-out document: rows from top to bottom, each with its text, fills and pictures placed in
+/// points from the row's own top left. Drawing reads this and measures nothing.
+namespace marrow.page
+
+/// What a run or fill is coloured as. The theme turns it into a colour when drawing.
+@derive(Copy, Eq)
+pub enum Ink {
+    Text
+    Muted
+    Link
+    Syntax { tone: syntax.Tone }
+    Quote { tone: marrow.doc.Tone }
+    CodeFill
+    ChipFill
+    HeadFill
+    Line
+    Check
+    OnCheck
+    Alarm
+}
+
+/// What separates a run from the one before it.
+@derive(Copy, Eq)
+pub enum Join {
+    /// Nothing: the same word or code goes on.
+    Same
+    /// A space, or a line that wrapped at one.
+    Space
+    /// Another piece of text: a new line of code, a table cell, a list number.
+    Apart
+}
+
+pub struct Run {
+    pub at: ui.Rect
+    pub text: str
+    pub face: u8
+    pub size: f32
+    pub ink: Ink
+    pub join: Join = .Apart
+}
+
+@derive(Copy)
+pub struct Fill {
+    pub at: ui.Rect
+    pub ink: Ink
+    pub radius: f32 = 0.0
+    /// Draw only a border in `ink`.
+    pub hollow: bool = false
+}
+
+/// `image` indexes `Page.images`.
+@derive(Copy)
+pub struct Pic {
+    pub at: ui.Rect
+    pub image: u64
+}
+
+/// A clickable area. `link` is one past the index into `Doc.links`.
+@derive(Copy)
+pub struct Hot {
+    pub at: ui.Rect
+    pub link: u32
+}
+
+pub struct Figure {
+    pub scene: mermaid.Scene
+    pub scale: f32
+    pub x: f32
+    pub y: f32
+}
+
+pub struct Row {
+    pub h: f32
+    pub runs: Vec<Run> = []
+    pub fills: Vec<Fill> = []
+    pub pics: Vec<Pic> = []
+    pub hots: Vec<Hot> = []
+    pub figure: Option<Figure> = .None
+    /// Text for screen readers.
+    pub say: str = ""
+    pub heading: bool = false
+    /// Source block of a code fence's first row, for its copy button.
+    pub copies: Option<u64> = .None
+}
+
+pub struct Page {
+    pub rows: Vec<Row> = []
+    /// Top of each row, plus the bottom of the last.
+    pub tops: Vec<f32> = [0.0]
+    pub images: Vec<str> = []
+    pub anchors: Map<str, u64> = Map.new()
+    pub width: f32 = 0.0
+}
+
+pub fn Page.height(p: Page) -> f32 { p.tops[p.tops.len() - 1] }
+
+/// The row covering `y`, clamped to the page.
+pub fn Page.row_at(p: Page, y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = p.rows.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.tops[mid + 1] <= y { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= p.rows.len() && lo > 0 { lo - 1 } else { lo }
+}
+
+/// A picture the window has: its size in points, or why it is missing.
+@derive(Copy)
+pub enum Picture {
+    Ready { id: ui.ImageId, w: f32, h: f32 }
+    Missing
+}

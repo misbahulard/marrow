@@ -1,0 +1,113 @@
+namespace marrow.doc
+
+priv fn words(b: Block) -> str {
+    match b.kind {
+        .Heading { spans, .. } => plain(spans)
+        .Para { spans } => plain(spans)
+        .Code { text, .. } => text.clone()
+        .Mermaid { text } => text.clone()
+        _ => ""
+    }
+}
+
+test "headings carry unique GitHub slugs" {
+    let d = parse("# Hello, World!\n\n## Setup\n\n## Setup\n")
+    assert d.blocks.len() == 3
+    assert d.blocks[0].kind is .Heading { level: 1, .. }
+    assert match d.blocks[0].kind { .Heading { slug, .. } => slug == "hello-world", _ => false }
+    assert match d.blocks[2].kind { .Heading { slug, .. } => slug == "setup-1", _ => false }
+}
+
+test "emphasis, code and links become styled spans" {
+    let d = parse("a **b** *c* ~~d~~ `e` [f](g.md)\n")
+    let .Para { spans } = d.blocks[0].kind else { assert false; return }
+    let bold = false
+    let code = false
+    let link: u32 = 0
+    for s in spans {
+        if s is .Text { text, look } {
+            if text == "b" { bold = look.bold }
+            if text == "e" { code = look.code }
+            if text == "f" { link = look.link }
+        }
+    }
+    assert bold
+    assert code
+    assert link == 1
+    assert d.links[0] == "g.md"
+}
+
+test "nested lists flatten to indents and markers" {
+    let d = parse("3. one\n4. two\n   - [x] done\n   - [ ] todo\n")
+    assert d.blocks.len() == 4
+    assert d.blocks[0].marker == .Number { n: 3 }
+    assert d.blocks[1].marker == .Number { n: 4 }
+    assert d.blocks[2].marker == .Task { done: true }
+    assert d.blocks[3].marker == .Task { done: false }
+    assert d.blocks[2].indent == LIST_INDENT * 2.0
+    assert d.blocks[0].tight
+}
+
+test "only an item's first block shows the marker" {
+    let d = parse("- one\n\n  more\n- two\n")
+    assert d.blocks.len() == 3
+    assert d.blocks[0].marker is .Bullet { .. }
+    assert d.blocks[1].marker is .None
+    assert d.blocks[2].marker is .Bullet { .. }
+}
+
+test "alerts set the tone of their bar and drop the tag line" {
+    let d = parse("> [!WARNING]\n> Mind the gap\n\n> plain\n")
+    assert d.blocks.len() == 3
+    assert d.blocks[0].kind is .AlertTitle { tone: .Warning }
+    assert words(d.blocks[1]) == "Mind the gap"
+    assert d.blocks[1].bars[0].tone == .Warning
+    assert d.blocks[2].bars[0].tone == .Plain
+}
+
+test "mermaid fences are diagrams and other fences keep their language" {
+    let d = parse("```mermaid\ngraph TD\nA-->B\n```\n\n```rust\nfn main() {}\n```\n")
+    assert d.blocks[0].kind is .Mermaid { .. }
+    assert words(d.blocks[0]) == "graph TD\nA-->B"
+    assert match d.blocks[1].kind { .Code { lang, .. } => lang == "rust", _ => false }
+}
+
+test "tables keep header, body and alignment" {
+    let d = parse("Intro\n\n| A | B |\n|:--|--:|\n| 1 | **2** |\n| 3 |\n")
+    let .Table { aligns, cells } = d.blocks[1].kind else { assert false; return }
+    assert aligns.len() == 2
+    assert aligns[1] == .Right
+    assert cells.len() == 6
+    assert plain(cells[0].spans) == "A"
+    assert plain(cells[3].spans) == "2"
+    assert plain(cells[4].spans) == "3"
+    assert plain(cells[5].spans) == ""
+}
+
+test "images keep their source, alt text and link" {
+    let d = parse("[![alt text](pic.png)](https://x.dev)\n")
+    let .Para { spans } = d.blocks[0].kind else { assert false; return }
+    assert spans.len() == 1
+    assert match spans[0] { .Image { src, alt, link, .. } => src == "pic.png" && alt == "alt text" && link == 1, _ => false }
+}
+
+test "raw HTML keeps its text and images" {
+    let d = parse("<p align=\"center\">\n  <img src=\"logo.svg\" width=\"120\" alt=\"Logo\">\n  <b>Hi</b> &amp; bye\n</p>\n")
+    let .Para { spans } = d.blocks[0].kind else { assert false; return }
+    assert match spans[0] { .Image { src, width, .. } => src == "logo.svg" && width == 120.0, _ => false }
+    assert plain(spans).contains("Hi")
+    assert plain(spans).contains("& bye")
+}
+
+test "front matter shows as YAML" {
+    let d = parse("---\ntitle: x\n---\n# T\n")
+    assert match d.blocks[0].kind { .Code { lang, text } => lang == "yaml" && text == "title: x", _ => false }
+    assert d.blocks[1].kind is .Heading { .. }
+}
+
+test "empty and unusual input does not trap" {
+    assert parse("").blocks.len() == 0
+    let _ = parse("-\n-\n\n>\n\n|a|\n|-|\n\n```\n")
+    let _ = parse("<img src=>\n\n<!-- open")
+    assert parse("---\n---\nx").blocks.len() > 0
+}

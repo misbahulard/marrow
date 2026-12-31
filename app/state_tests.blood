@@ -1,0 +1,133 @@
+namespace marrow.app
+
+priv fn reader() -> State {
+    let s = State { w: 1000.0, h: 700.0, dark: true, root: "/w", path: "/w/docs/a.md", shown: .Page }
+    s.page.tops = [0.0, 1000.0, 3000.0]
+    s.page.rows = [marrow.page.Row { h: 1000.0 }, marrow.page.Row { h: 2000.0 }]
+    s.page.anchors.insert("end", 1)
+    s
+}
+
+priv fn send(mut s: State, move msg: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, move msg, mut cmds)
+}
+
+/// The path the last job opens.
+priv fn opened(s: State) -> str {
+    if s.jobs.is_empty() { return "" }
+    match s.jobs[s.jobs.len() - 1] { .Open { path, .. } => path.clone(), _ => "" }
+}
+
+test "scrolling stops at both ends" {
+    let s = reader()
+    send(mut s, .Wheel(-50.0))
+    assert s.scroll == 0.0
+    send(mut s, .Wheel(1.0e6))
+    assert s.scroll == s.scroll_max()
+    send(mut s, .Top)
+    assert s.scroll == 0.0
+}
+
+test "links open files beside the page, from the root, and with escapes" {
+    let s = reader()
+    s.doc.links = ["../b%20c.md#part", "/top.md", "https://example.com", "#end"]
+    send(mut s, .Link(1))
+    assert opened(s) == "/w/b c.md"
+    send(mut s, .Link(2))
+    assert opened(s) == "/w/top.md"
+    send(mut s, .Link(3))
+    assert s.jobs[s.jobs.len() - 1] is .Url(_)
+    let queued = s.jobs.len()
+    send(mut s, .Link(4))
+    assert s.jobs.len() == queued
+    assert s.scroll == 1000.0
+    send(mut s, .Link(9))
+    assert s.jobs.len() == queued
+}
+
+test "back and forward keep the place" {
+    let s = reader()
+    s.scroll = 120.0
+    s.nodes = [marrow.tree.Node { path: "/w/b.md", name: "b.md", dir: false, depth: 0 }]
+    send(mut s, .Node(0))
+    assert opened(s) == "/w/b.md"
+    s.path = "/w/b.md"
+    send(mut s, .Back)
+    assert opened(s) == "/w/docs/a.md"
+    let back: f32 = match s.jobs[s.jobs.len() - 1] { .Open { scroll, .. } => scroll, _ => -1.0 }
+    assert back == 120.0
+    s.path = "/w/docs/a.md"
+    send(mut s, .Forward)
+    assert opened(s) == "/w/b.md"
+    assert s.future.is_empty()
+}
+
+test "search lists hits and Escape clears it" {
+    let s = reader()
+    s.index = ["docs/a.md", "docs/b.md", "z.txt"]
+    send(mut s, .Query("docs b"))
+    assert s.hits == ["docs/b.md"]
+    send(mut s, .Hit(0))
+    assert opened(s) == "/w/docs/b.md"
+    send(mut s, .Escape)
+    assert s.query.is_empty()
+    assert s.side_rows() == 0
+}
+
+test "zoom stays in range and lays the page out again" {
+    let s = reader()
+    for _ in 0..40 { send(mut s, .Zoom(10)) }
+    assert s.zoom == 240
+    send(mut s, .Zoom(0))
+    assert s.zoom == 100
+    assert s.jobs[s.jobs.len() - 1] is .Relayout
+}
+
+test "bad escapes stay as written" {
+    assert unescape("a%2Fb%zz%4") == "a/b%zz%4"
+    assert unescape("%FF") == "%FF"
+}
+
+priv fn row_saying(at: f32, text: str) -> marrow.page.Row {
+    marrow.page.Row { h: 1000.0, runs: [marrow.page.Run { at: ui.Rect.new(0.0, at, 100.0, 20.0), text: text.clone(), face: ui.FACE_REGULAR, size: 15.0, ink: .Text }] }
+}
+
+test "finding starts where the reader is, steps around the ends and scrolls" {
+    let s = reader()
+    s.page.tops = [0.0, 1000.0, 2000.0, 3000.0]
+    s.page.rows = [row_saying(0.0, "blood"), row_saying(0.0, "Blood"), row_saying(500.0, "blood")]
+    s.scroll = 900.0
+    send(mut s, .Find)
+    send(mut s, .FindText("blood"))
+    assert s.found.len() == 3
+    assert s.found_at == 1
+    send(mut s, .FindStep(1))
+    assert s.found_at == 2
+    assert s.scroll < 2500.0 + PAGE_TOP && s.scroll + s.view_h() > 2500.0 + PAGE_TOP
+    send(mut s, .FindStep(1))
+    assert s.found_at == 0
+    assert s.scroll == 0.0
+    send(mut s, .FindStep(-1))
+    assert s.found_at == 2
+    send(mut s, .FindText("none"))
+    assert s.found.is_empty()
+    send(mut s, .FindStep(1))
+    send(mut s, .Escape)
+    assert !s.finding
+}
+
+test "the highlighted file hit stays in the list and opens" {
+    let s = reader()
+    s.index = ["a1.md", "a2.md", "a3.md"]
+    send(mut s, .Pick(1))
+    send(mut s, .OpenPick)
+    assert s.jobs.is_empty()
+    send(mut s, .Query("a"))
+    send(mut s, .Pick(-1))
+    assert s.pick == 0
+    for _ in 0..9 { send(mut s, .Pick(1)) }
+    assert s.pick == 2
+    send(mut s, .OpenPick)
+    assert opened(s) == "/w/a3.md"
+}
