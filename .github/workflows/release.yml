@@ -1,0 +1,44 @@
+# Push a tag such as v0.2.0 to build that version and draft its release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache: a release is built from what it downloads and verifies itself.
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+        with:
+          cache: "false"
+      - name: Build
+        run: |
+          ./build.sh zip
+          version=$(defaults read "$PWD/build/Marrow.app/Contents/Info" CFBundleShortVersionString)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::package.blood says $version, but the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+          cd build && shasum -a 256 Marrow.zip > Marrow.zip.sha256
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/Marrow.zip build/Marrow.zip.sha256 \
+            --draft --verify-tag --title "Marrow ${GITHUB_REF_NAME#v}" \
+            --notes-file dev/release-notes.md --generate-notes
