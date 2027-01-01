@@ -44,6 +44,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 codesign --force --sign - "$app"
+# macOS keeps an old icon until the date of the app itself changes.
+touch "$app"
 echo "$app"
 
 case "$then" in
