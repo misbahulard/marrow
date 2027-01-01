@@ -1,7 +1,7 @@
 namespace marrow.app
 
 priv fn reader() -> State {
-    let s = State { w: 1000.0, h: 700.0, dark: true, root: "/w", path: "/w/docs/a.md", shown: .Page }
+    let s = State { w: 1000.0, h: 700.0, system_dark: true, root: "/w", path: "/w/docs/a.md", shown: .Page }
     s.page.tops = [0.0, 1000.0, 3000.0]
     s.page.rows = [marrow.page.Row { h: 1000.0 }, marrow.page.Row { h: 2000.0 }]
     s.page.anchors.insert("end", 1)

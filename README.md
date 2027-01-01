@@ -46,7 +46,7 @@ Your notes, docs and READMEs are Markdown files, but reading them often means op
 
 - GitHub-style Markdown: tables, task lists, alerts, front matter and highlighted code with a copy button
 - Pictures from disk: PNG, JPEG, WebP, SVG, HEIC, TIFF, BMP and GIF (first frame)
-- Light and dark themes, and adjustable text size
+- Light and dark, chosen by you or following your Mac, and adjustable text size
 - Source files open too, with highlighting
 
 ## Why you might like it

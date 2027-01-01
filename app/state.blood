@@ -72,7 +72,9 @@ pub enum Msg {
     Sidebar
     Search
     Zoom(i64)
-    Theme
+    /// Open or close the menu of looks.
+    Looks
+    Look(Look)
     Back
     Forward
     Reload
@@ -150,7 +152,11 @@ pub enum Shown {
 pub struct State {
     pub w: f32
     pub h: f32
-    pub dark: bool
+    /// Whether macOS is dark; the window is when the look says so, see `State.dark`.
+    pub system_dark: bool
+    pub look: Look = .System
+    /// The menu of looks is open.
+    pub looks: bool = false
     pub zoom: i64 = 100
     pub sidebar: bool = true
 
@@ -557,7 +563,7 @@ priv fn change(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SearchAll => {
             if s.root.is_empty() { return }
             s.show_tab(.Search)
-            cmds.focus(ui.key("root").child("side").child("grep").child("text"))
+            cmds.focus(ui.key("root").child("body").child("side").child("grep").child("text"))
         }
         .Grep(q) => {
             s.grep = move q
@@ -583,7 +589,7 @@ priv fn change(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.finding = true
             let from = s.scroll - PAGE_TOP
             s.seek(from)
-            cmds.focus(ui.key("root").child("main").child("page").child("find").child("bar").child("text"))
+            cmds.focus(ui.key("root").child("body").child("main").child("page").child("find").child("bar").child("text"))
         }
         .FindText(q) => {
             let from = s.reading_at()
@@ -631,7 +637,7 @@ priv fn change(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Search => {
             if s.root.is_empty() { return }
             s.show_tab(.Files)
-            cmds.focus(ui.key("root").child("side").child("find").child("search"))
+            cmds.focus(ui.key("root").child("body").child("side").child("find").child("search"))
         }
         .Zoom(step) => {
             let to = if step == 0 { 100 } else { std.num.clamp(s.zoom + step, ZOOM_MIN, ZOOM_MAX) }
@@ -640,9 +646,11 @@ priv fn change(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.jobs.push(.Relayout)
             }
         }
-        .Theme => {
-            s.dark = !s.dark
-            s.jobs.push(.Relayout)
+        .Looks => s.looks = !s.looks
+        .Look(look) => {
+            s.looks = false
+            let system = s.system_dark
+            s.set_look(look, system)
         }
         .Back => {
             let .Some(place) = (try s.past.pop()).ok() else { return }

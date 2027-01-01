@@ -15,6 +15,7 @@ priv struct Memory {
     h: u64 = 0
     zoom: i64 = 100
     sidebar: bool = true
+    look: str = ""
 }
 
 /// Where the memory is kept, for a home folder.
@@ -39,6 +40,7 @@ pub fn recall(mut s: State, file: str, resume: bool) needs { std.sys.Fs } {
     s.recent.truncate(RECENT)
     s.zoom = std.num.clamp(got.zoom, ZOOM_MIN, ZOOM_MAX)
     s.sidebar = got.sidebar
+    s.look = Look.named(got.look)
     if got.w > 0 && got.h > 0 {
         s.w = std.num.clamp(got.w, 620, 10_000).to_f32()
         s.h = std.num.clamp(got.h, 400, 10_000).to_f32()
@@ -59,7 +61,7 @@ pub fn remember(mut s: State) needs { std.sys.Fs } {
         root: s.root.clone(), path: s.path.clone()
         row: spot.row, past: (std.f32.max(spot.into, 0.0) * 1000.0 + 0.5).to_u64()
         recent: s.recent.clone()
-        w: s.w.to_u64(), h: s.h.to_u64(), zoom: s.zoom, sidebar: s.sidebar
+        w: s.w.to_u64(), h: s.h.to_u64(), zoom: s.zoom, sidebar: s.sidebar, look: s.look.title()
     })
     if now == s.remembered { return }
     // Not being able to write is no reason to bother the reader, or to try every second.
