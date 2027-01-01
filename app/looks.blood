@@ -1,0 +1,62 @@
+/// Light or dark: what the reader chose, and what macOS is set to.
+namespace marrow.app
+
+/// The appearance the reader chose.
+@derive(Copy, Eq)
+pub enum Look { System, Light, Dark }
+
+const LOOKS: [Look; 3] = [.System, .Light, .Dark]
+
+fn Look.title(look: Look) -> str {
+    match look { .System => "System", .Light => "Light", .Dark => "Dark" }
+}
+
+fn Look.symbol(look: Look) -> str {
+    match look { .System => "circle.lefthalf.filled", .Light => "sun.max", .Dark => "moon" }
+}
+
+/// The look with this title; anything else follows the system.
+fn Look.named(title: str) -> Look {
+    for look in LOOKS { if look.title() == title { return look } }
+    .System
+}
+
+/// Whether the window is dark now.
+pub fn State.dark(s: State) -> bool {
+    match s.look { .System => s.system_dark, .Light => false, .Dark => true }
+}
+
+/// Changes the look, and lays the page out again when its colours change.
+fn State.set_look(mut s: State, look: Look, system_dark: bool) {
+    let was = s.dark()
+    s.look = look
+    s.system_dark = system_dark
+    if s.dark() != was { s.jobs.push(.Relayout) }
+}
+
+@repr(transparent)
+pub struct CfRef { priv raw: u64 }
+
+/// The settings macOS keeps, and the strings that name them.
+pub extern service Settings {
+    fn string(alloc: u64, text: std.ffi.CStr, encoding: u32) -> Option<CfRef> = "CFStringCreateWithCString"
+    fn value(key: CfRef, app: CfRef) -> Option<CfRef> = "CFPreferencesCopyAppValue"
+    fn same(a: CfRef, b: CfRef) -> u8 = "CFEqual"
+    fn release(a: CfRef) = "CFRelease"
+}
+
+priv const UTF8: u32 = 0x0800_0100
+
+/// Whether macOS is set to dark. Sees a switch made while Marrow runs, by hand or by the clock.
+pub fn system_dark() -> bool needs { Settings } {
+    let .Some(key) = Settings.string(0, c"AppleInterfaceStyle", UTF8) else { return false }
+    defer Settings.release(key)
+    let .Some(app) = Settings.string(0, c"dev.marrow.Marrow", UTF8) else { return false }
+    defer Settings.release(app)
+    let .Some(name) = Settings.string(0, c"Dark", UTF8) else { return false }
+    defer Settings.release(name)
+    // The setting exists only in dark mode.
+    let .Some(now) = Settings.value(key, app) else { return false }
+    defer Settings.release(now)
+    Settings.same(now, name) != 0
+}

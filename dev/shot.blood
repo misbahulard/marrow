@@ -1,14 +1,15 @@
 /// Renders the window to a PNG without opening it:
-/// `blood run marrow.shot.main -- FILE OUT.png [light] [scroll=N] [figure=N] [w=N] [files=TEXT] [find=TEXT] [grep=TEXT] [outline]`
+/// `blood run marrow.shot.main -- FILE OUT.png [light] [scroll=N] [figure=N] [w=N] [files=TEXT] [find=TEXT] [grep=TEXT] [outline] [looks]`
 namespace marrow.shot
 
 priv fn number(s: str, or: f32) -> f32 { (std.num.parse_f64(s) ?? or.to_f64()).to_f32() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, marrow.app.Settings } {
         let args = std.os.args()
         if args.len() < 2 { return 2 }
-        let s = marrow.app.State { w: 1180.0, h: 780.0, dark: true }
+        let s = marrow.app.State { w: 1180.0, h: 780.0, system_dark: true }
+        s.look = .Dark
         let scroll: f32 = 0.0
         let figure: f32 = -1.0
         let files = ""
@@ -16,7 +17,8 @@ pub fn main() -> u8 {
         let grep = ""
         let outline = false
         for a in args {
-            if a == "light" { s.dark = false }
+            if a == "light" { s.look = .Light }
+            if a == "looks" { s.looks = true }
             if a.starts_with("scroll=") { scroll = number(a[7..a.len()].clone(), 0.0) }
             if a.starts_with("figure=") { figure = number(a[7..a.len()].clone(), 0.0) }
             if a.starts_with("w=") { s.w = number(a[2..a.len()].clone(), 1180.0) }
@@ -37,7 +39,7 @@ pub fn main() -> u8 {
         while r.next(mut s, { s, mut sh =>
             sh.window_with(ui.app.MAIN, "Marrow", ui.app.WindowSpec {
                 kind: .Standard { initial_size: size, toolbar: .Unified { sidebar_w: s.side() } }
-                theme: if s.dark { .Dark } else { .Light }
+                theme: if s.dark() { .Dark } else { .Light }
             })
             sh.every("turn", std.time.millis(20), .Tick)
         }, { _, s, mut v => marrow.app.draw(s, mut v) }, { mut s, move msg, mut cmds => marrow.app.update(mut s, move msg, mut cmds) }) {

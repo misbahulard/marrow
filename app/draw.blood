@@ -1,6 +1,9 @@
 /// The window: explorer on the left, page on the right.
 namespace marrow.app
 
+priv const LOOKS_W: f32 = 150.0
+priv const LOOK_ROW_H: f32 = 30.0
+
 fn icon_button(mut v: ui.View<Msg>, key: str, symbol: str, label: str, size: f32, move msg: Msg, p: Palette) {
     let look = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.press) })
     v.row(key, ui.Box { w: ui.Sizing.Fixed { pt: 28.0 }, h: ui.Sizing.Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: look }) { mut v =>
@@ -24,24 +27,27 @@ priv fn line(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, colo
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let p = Palette.of(s.dark)
-    v.row("root", ui.Box { h: .Fill }) { mut v =>
-        if s.sidebar { draw_side(mut v, s, p) }
-        let paper = v.style(ui.Style { bg: .Some(p.bg), clip_children: true })
-        v.col("main", ui.Box { h: .Fill, style: paper }) { mut v =>
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, s.h), fill: if s.sidebar { p.line } else { ui.Color.clear() } })
-            draw_header(mut v, s, p)
-            if s.figure is .Some(row) {
-                draw_figure(mut v, s, row, p)
-            } else {
-                match s.shown {
-                    .Nothing => draw_start(mut v, s, p)
-                    .Page => draw_page(mut v, s, p)
-                    .Picture => draw_picture(mut v, s, p)
-                    .Notice(why) => draw_notice(mut v, why, p)
+    let p = Palette.of(s.dark())
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            if s.sidebar { draw_side(mut v, s, p) }
+            let paper = v.style(ui.Style { bg: .Some(p.bg), clip_children: true })
+            v.col("main", ui.Box { h: .Fill, style: paper }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 1.0, s.h), fill: if s.sidebar { p.line } else { ui.Color.clear() } })
+                draw_header(mut v, s, p)
+                if s.figure is .Some(row) {
+                    draw_figure(mut v, s, row, p)
+                } else {
+                    match s.shown {
+                        .Nothing => draw_start(mut v, s, p)
+                        .Page => draw_page(mut v, s, p)
+                        .Picture => draw_picture(mut v, s, p)
+                        .Notice(why) => draw_notice(mut v, why, p)
+                    }
                 }
             }
         }
+        if s.looks { draw_looks(mut v, s, p) }
     }
     shortcuts(mut v, s)
 }
@@ -118,7 +124,40 @@ priv fn draw_header(mut v: ui.View<Msg>, s: State, p: Palette) {
             icon_button(mut v, "larger", "textformat.size.larger", "Larger text", 14.0, .Zoom(10), p)
             icon_button(mut v, "finder", "arrow.up.forward.square", "Show in Finder", 14.0, .Reveal, p)
         }
-        icon_button(mut v, "theme", if s.dark { "sun.max" } else { "moon" }, "Light or dark", 14.0, .Theme, p)
+        icon_button(mut v, "looks", s.look.symbol(), "Appearance: ${s.look.title()}", 14.0, .Looks, p)
+    }
+}
+
+/// The menu of looks, under its button. A click anywhere else closes it.
+priv fn draw_looks(mut v: ui.View<Msg>, s: State, p: Palette) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("looks", ui.Box { h: .Fill, style: over }) { mut v =>
+        // While the menu covers the window, only its own keys work.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Looks)
+        v.row("away", ui.Box { h: .Fill }) { mut v => v.space() }
+        v.on_click(.Looks)
+        v.describe_click_label("Close the menu")
+        v.row("place", ui.Box { h: .Hug, pad: ui.Insets { top: HEADER_H - 6.0, right: 12.0 } }) { mut v =>
+            v.space()
+            let panel = v.style(ui.Style {
+                radius: 10.0, bg: .Some(p.head), border_w: 1.0, border: .Some(p.line), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.16
+                pad: ui.Insets.all(5.0)
+            })
+            v.col("menu", ui.Box { w: ui.Sizing.Fixed { pt: LOOKS_W }, style: panel }) { mut v =>
+                for i in 0..LOOKS.len() {
+                    let on = s.look == LOOKS[i]
+                    let look = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), pad: ui.Insets.xy(8.0, 0.0) })
+                    v.row_ix(i, ui.Box { h: ui.Sizing.Fixed { pt: LOOK_ROW_H }, align: .Center, gap: 8.0, style: look }) { mut v =>
+                        v.system_symbol("s", LOOKS[i].symbol(), 18.0, 13.0, 1, ui.IconTint.Color { color: p.muted })
+                        words(mut v, "t", LOOKS[i].title(), 13.0, ui.FACE_REGULAR, p.text)
+                        v.space()
+                        if on { v.system_symbol("on", "checkmark", 16.0, 12.0, 1, ui.IconTint.Color { color: p.accent }) }
+                    }
+                    v.on_click(.Look(LOOKS[i]))
+                    v.describe_click_label(if on { "${LOOKS[i].title()}, chosen" } else { LOOKS[i].title() })
+                }
+            }
+        }
     }
 }
 

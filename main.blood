@@ -1,17 +1,9 @@
 /// Marrow: browse a folder and read its Markdown, drawn natively.
 namespace marrow
 
-priv fn dark_mode() -> bool needs { std.sys.Process } {
-    let ask = std.sys.command("/usr/bin/defaults")
-    for a in ["read", "-g", "AppleInterfaceStyle"] { ask.args.push(a.clone()) }
-    // The setting exists only in dark mode.
-    let got: Option<std.sys.Output> = try std.sys.Process.run(ask)
-    if got is .Some(out) { out.stdout.contains("Dark") } else { false }
-}
-
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-        let s = marrow.app.State { w: 1180.0, h: 780.0, dark: dark_mode() }
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, marrow.app.Settings } {
+        let s = marrow.app.State { w: 1180.0, h: 780.0, system_dark: marrow.app.system_dark() }
         let args = std.os.args()
         let given = !args.is_empty() && !args[0].starts_with("-")
         if std.sys.Env.var("HOME") is .Some(home) { marrow.app.recall(mut s, marrow.app.memory_file(home), !given) }
@@ -27,7 +19,7 @@ pub fn main() -> u8 {
             let name = std.path.file_name(s.path) ?? "Marrow"
             sh.window_with(ui.app.MAIN, name, ui.app.WindowSpec {
                 kind: .Standard { initial_size: size, min: .Some(ui.Size.new(620.0, 400.0)), toolbar: .Unified { sidebar_w: s.side() } }
-                theme: if s.dark { .Dark } else { .Light }
+                theme: if s.dark() { .Dark } else { .Light }
             })
             sh.on_change { info => .Resized(info) }
             sh.every("watch", std.time.millis(1000), .Tick)

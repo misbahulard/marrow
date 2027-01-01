@@ -1,0 +1,48 @@
+namespace marrow.app
+
+priv fn relaid(mut s: State) -> bool {
+    let jobs = std.mem.replace(mut s.jobs, [])
+    jobs.len() == 1 && jobs[0] is .Relayout
+}
+
+test "the system look follows macOS, and a chosen one does not" {
+    let s = State { w: 900.0, h: 600.0, system_dark: false }
+    assert s.look == .System && !s.dark()
+    s.set_look(.System, true)
+    assert s.dark() && relaid(mut s)
+    s.set_look(.System, true)
+    assert s.jobs.is_empty()
+
+    // Dark already: choosing it changes nothing to draw. Then macOS turns light.
+    s.set_look(.Dark, true)
+    assert s.dark() && s.jobs.is_empty()
+    s.set_look(.Dark, false)
+    assert s.dark() && s.jobs.is_empty()
+    s.set_look(.Light, false)
+    assert !s.dark() && relaid(mut s)
+    s.set_look(.Light, true)
+    assert !s.dark() && s.jobs.is_empty()
+    s.set_look(.System, true)
+    assert s.dark() && relaid(mut s)
+}
+
+test "the look comes back, and an unknown one follows the system" {
+    provide { std.sys.MemFs } {
+        let file = "/home/state.json"
+        for look in LOOKS {
+            let s = State { w: 900.0, h: 600.0, system_dark: true, memory: file.clone(), look }
+            remember(mut s)
+            let t = State { w: 900.0, h: 600.0, system_dark: true }
+            recall(mut t, file, true)
+            assert t.look == look
+        }
+        // What 0.2.0 wrote has no look.
+        std.sys.write_text(file, "{\"root\":\"\",\"zoom\":120}")?
+        let t = State { w: 900.0, h: 600.0, system_dark: true }
+        recall(mut t, file, true)
+        assert t.look == .System && t.zoom == 120
+        std.sys.write_text(file, "{\"look\":\"Sepia\"}")?
+        recall(mut t, file, true)
+        assert t.look == .System
+    }
+}

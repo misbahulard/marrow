@@ -13,7 +13,7 @@ test "the folder, file, place, window and recent folders come back" {
     provide { std.sys.MemFs } {
         docs()?
         assert memory_file("/home") == FILE
-        let s = State { w: 900.0, h: 600.0, dark: true, memory: FILE }
+        let s = State { w: 900.0, h: 600.0, system_dark: true, memory: FILE }
         open_path(mut s, "/other")
         open_path(mut s, "/w")
         s.path = "/w/sub/a.md"
@@ -25,7 +25,7 @@ test "the folder, file, place, window and recent folders come back" {
         s.sidebar = false
         remember(mut s)
 
-        let t = State { w: 1180.0, h: 780.0, dark: true }
+        let t = State { w: 1180.0, h: 780.0, system_dark: true }
         recall(mut t, FILE, true)
         assert t.root == "/w"
         assert t.recent == ["/w", "/other"]
@@ -38,7 +38,7 @@ test "the folder, file, place, window and recent folders come back" {
         assert std.f32.abs(t.scroll - 1500.0) < 3.0
 
         // Started with a file of its own: nothing is reopened, the rest still holds.
-        let u = State { w: 1180.0, h: 780.0, dark: true }
+        let u = State { w: 1180.0, h: 780.0, system_dark: true }
         recall(mut u, FILE, false)
         assert u.root.is_empty() && u.jobs.is_empty() && u.recent.len() == 2
     }
@@ -48,14 +48,14 @@ test "a missing folder, a damaged file and a missing file open the start screen"
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/home/Library/Application Support/Marrow")?
         std.sys.write_text(FILE, "{\"root\":\"/gone\",\"path\":\"/gone/a.md\",\"recent\":[\"/gone\"],\"w\":5,\"h\":5,\"zoom\":9000}")?
-        let s = State { w: 1180.0, h: 780.0, dark: true }
+        let s = State { w: 1180.0, h: 780.0, system_dark: true }
         recall(mut s, FILE, true)
         assert s.root.is_empty() && s.jobs.is_empty()
         assert s.recent == ["/gone"]
         assert s.w == 620.0 && s.h == 400.0 && s.zoom == 240
 
         std.sys.write_text(FILE, "{\"root\":")?
-        let t = State { w: 1180.0, h: 780.0, dark: true }
+        let t = State { w: 1180.0, h: 780.0, system_dark: true }
         recall(mut t, FILE, true)
         assert t.root.is_empty() && t.w == 1180.0
         recall(mut t, "/none.json", true)
@@ -66,7 +66,7 @@ test "a missing folder, a damaged file and a missing file open the start screen"
 test "nothing is written without a memory file" {
     provide { std.sys.MemFs } {
         docs()?
-        let s = State { w: 900.0, h: 600.0, dark: true }
+        let s = State { w: 900.0, h: 600.0, system_dark: true }
         open_path(mut s, "/w")
         remember(mut s)
         assert !std.sys.Fs.exists(FILE)?
@@ -74,7 +74,7 @@ test "nothing is written without a memory file" {
 }
 
 test "the recent list keeps each folder once, newest first" {
-    let s = State { w: 900.0, h: 600.0, dark: true }
+    let s = State { w: 900.0, h: 600.0, system_dark: true }
     for i in 0..12 { s.visit("/f$i") }
     s.visit("/f7")
     assert s.recent.len() == 8

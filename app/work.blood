@@ -12,12 +12,14 @@ const MAX_PIXELS: u64 = 24_000_000
 
 /// Does everything queued. True when the window must be drawn again.
 pub fn run_jobs(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler: Option<marrow.page.Ruler>) -> bool
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.WindowHost, ui.desktop.Host } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.WindowHost, ui.desktop.Host, Settings } {
     let drawn = false
     while !s.jobs.is_empty() {
         let jobs = std.mem.replace(mut s.jobs, [])
         for job in move jobs {
             if job is .Watch {
+                let look = s.look
+                s.set_look(look, system_dark())
                 if watch(mut r, mut s, mut ruler) { drawn = true }
                 remember(mut s)
                 continue
@@ -215,7 +217,7 @@ priv fn relayout(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut ruler
     if !(s.shown is .Page) { return }
     if ruler.is_none() { ruler = .Some(marrow.page.Ruler.open(r.window_handle(ui.app.MAIN))) }
     let .Some(rule) = ruler else { return }
-    let set = marrow.page.Setup { width: s.column(), zoom: s.zoom.to_f32() / 100.0, dark: s.dark }
+    let set = marrow.page.Setup { width: s.column(), zoom: s.zoom.to_f32() / 100.0, dark: s.dark() }
     s.page = marrow.page.layout(s.doc, rule, set, s.pics)
     // The first layout says which pictures the page uses; the second knows their sizes.
     let fresh = false
